@@ -3,7 +3,7 @@
 固定したいのは 4 つ。
 
 分布と同じ行   試行は数えない・採点待ちは数える（点の図ではない）
-棒の幅       締切が無ければ、範囲が 2 日以内は 1 時間、62 日以内は 1 日、それより長ければ 1 週
+棒の幅       締切が無ければ、範囲が 2 日以内は 1 時間、それより長ければ 1 日（週にはまとめない）
 表示の時刻     時刻帯も区切りも表示のタイムゾーン（既定は日本）で数える
 締切         絞り込んだ回は公開から締切までを 1 日ごと・1 時間ごとに描き、締切後は 1 本にまとめる
 """
@@ -57,10 +57,9 @@ def test_the_width_grows_with_the_span() -> None:
     days = timeline_for((_row(1, START), _row(2, START + timedelta(days=6))), Filters())
     assert days.width == "1 日" and len(days.bins) == 7
 
-    weeks = timeline_for((_row(1, START), _row(2, START + timedelta(days=120))), Filters())
-    assert weeks.width == "1 週"
-    assert all(b.start.weekday() == 0 for b in weeks.bins), "週は月曜から"
-    assert sum(b.count for b in weeks.bins) == 2
+    term = timeline_for((_row(1, START), _row(2, START + timedelta(days=120))), Filters())
+    assert term.width == "1 日" and len(term.bins) == 121, "学期全体でも週にまとめない"
+    assert sum(b.count for b in term.bins) == 2
 
 
 def test_trials_are_left_out_but_ungraded_submissions_count() -> None:

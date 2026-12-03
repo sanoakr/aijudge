@@ -395,11 +395,10 @@ def _counted(
     return counted, trials
 
 
-#: 推移の棒の幅を決める範囲（2026-10-22）。**公開と締切が分からないときだけ使う**
-#: （問題セットか問題で絞っていない）。1 週間を 1 時間ごとに描くと 168 本、学期
-#: 全体を 1 日ごとに描くと 120 本になり、携帯の幅では形が読めない。
+#: 推移の棒を 1 時間ごとにする範囲（2026-10-22）。**公開と締切が分からないときだけ
+#: 使う**（問題セットか問題で絞っていない）。これより長ければ 1 日ごと。
+#: **週にはまとめない**（2026-12-04）── 学期全体でも 1 日ごとに描く。
 HOURLY_SPAN = timedelta(hours=48)
-DAILY_SPAN = timedelta(days=62)
 #: 横軸に出す目盛りの数の上限。全部の棒に書くと字が重なる。
 TIMELINE_LABELS = 8
 #: 「締切の直前」とみなす幅。駆け込みがどれだけあるかを数で言う。
@@ -412,7 +411,6 @@ HOURLY_LABEL_STEPS = (1, 2, 3, 6, 12, 24, 48, 72, 96, 168)
 HOURS_PER_DAY = 24
 WIDTH_HOUR = "1 時間"
 WIDTH_DAY = "1 日"
-WIDTH_WEEK = "1 週"
 
 
 @dataclass(frozen=True)
@@ -440,7 +438,7 @@ class Timeline:
     """
 
     bins: tuple[TimeBin, ...] = ()
-    #: `bins` の棒 1 本の幅の呼び名（「1 時間」「1 日」「1 週」）。
+    #: `bins` の棒 1 本の幅の呼び名（「1 時間」「1 日」）。
     width: str = ""
     #: 公開から締切までを 1 時間ごとに描いた棒。締切が無いか、長すぎれば空。
     hourly: tuple[TimeBin, ...] = ()
@@ -478,16 +476,13 @@ def _floor(moment: datetime, width: str) -> datetime:
     hour = moment.replace(minute=0, second=0, microsecond=0)
     if width == WIDTH_HOUR:
         return hour
-    day = hour.replace(hour=0)
-    if width == WIDTH_DAY:
-        return day
-    return day - timedelta(days=day.weekday())  # 週は月曜から
+    return hour.replace(hour=0)
 
 
 def _step(start: datetime, width: str) -> datetime:
     """次の区切り。**壁時計で足す** ── 夏時間のある地域で日の区切りがずれない。"""
-    delta = {WIDTH_HOUR: timedelta(hours=1), WIDTH_DAY: timedelta(days=1)}.get(width)
-    naive = start.replace(tzinfo=None) + (delta or timedelta(days=7))
+    delta = timedelta(hours=1) if width == WIDTH_HOUR else timedelta(days=1)
+    naive = start.replace(tzinfo=None) + delta
     return naive.replace(tzinfo=start.tzinfo)
 
 
@@ -570,9 +565,7 @@ def timeline_for(
     )
     if due_at is None:
         span = moments[-1] - moments[0]
-        width = (
-            WIDTH_HOUR if span <= HOURLY_SPAN else WIDTH_DAY if span <= DAILY_SPAN else WIDTH_WEEK
-        )
+        width = WIDTH_HOUR if span <= HOURLY_SPAN else WIDTH_DAY
         starts = _starts(moments[0], moments[-1], width, inclusive=True)
         bins = _bins(starts, _count_into(starts, moments), width, _every(starts))
         return replace(base, bins=bins, width=width)
