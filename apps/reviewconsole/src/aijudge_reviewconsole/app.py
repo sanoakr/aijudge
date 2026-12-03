@@ -1200,13 +1200,13 @@ def create_app(console: Console, *, min_sample_size: int = 30) -> FastAPI:
                     count_trials=_is_demo_course(course.id) and not filters.role,
                 ),
                 # **いつ提出されたか**（2026-10-22）。数える行は得点の分布と同じ
-                # （試行の扱いも同じ）。締切は問題か問題セットで絞ったときだけ渡す
-                # ── 絞っていなければ回ごとに締切が違い、1 本の線では言えない。
+                # （試行の扱いも同じ）。公開と締切は問題か問題セットで絞ったときだけ
+                # 渡す ── 絞っていなければ回ごとに違い、1 本の線では言えない。
                 "timeline": timeline_for(
                     scored,
                     filters,
                     count_trials=_is_demo_course(course.id) and not filters.role,
-                    due_at=_filtered_due_at(choices, filters),
+                    **_filtered_window(choices, filters),
                 ),
                 # **切れたことを画面が言う**（#233）。分布も同じ行から
                 # 作るので、母数が全部でないことは図の側にも要る。
@@ -1219,16 +1219,25 @@ def create_app(console: Console, *, min_sample_size: int = 30) -> FastAPI:
             },
         )
 
-    def _filtered_due_at(choices: tuple, filters: Filters) -> datetime | None:
-        """絞り込んだ問題（なければ問題セット）の締切。どちらも選んでいなければ None。"""
+    def _filtered_window(choices: tuple, filters: Filters) -> dict[str, datetime | None]:
+        """絞り込んだ問題（なければ問題セット）の公開と締切。選んでいなければ両方 None。
+
+        公開が空なら提出開始で代える（どちらも学習者に出始める時刻）。
+        """
         for group in choices:
             if filters.task:
                 for task_obj, _version in group.tasks:
                     if str(task_obj.id) == filters.task:
-                        return task_obj.due_at
+                        return {
+                            "opens_at": task_obj.opens_at or task_obj.submissions_open_at,
+                            "due_at": task_obj.due_at,
+                        }
             elif filters.unit and group.key == filters.unit:
-                return group.due_at
-        return None
+                return {
+                    "opens_at": group.opens_at or group.submissions_open_at,
+                    "due_at": group.due_at,
+                }
+        return {"opens_at": None, "due_at": None}
 
     @app.get("/courses/{course_id}/read", response_class=HTMLResponse)
     def reading_queue(request: Request, course_id: str, me: Me) -> HTMLResponse:

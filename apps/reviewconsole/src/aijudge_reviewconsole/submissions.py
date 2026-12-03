@@ -395,21 +395,24 @@ def _counted(
     return counted, trials
 
 
-#: 推移の棒の幅を決める範囲（2026-10-22）。**範囲で幅を変える** ── 1 回の演習
-#: （1 週間）を 1 時間ごとに描くと 168 本になり、学期全体を 1 日ごとに描くと
-#: 120 本になる。どちらも携帯の幅（360px）では棒が 2px を切って形が読めない。
+#: 推移の棒の幅を決める範囲（2026-10-22）。**公開と締切が分からないときだけ使う**
+#: （問題セットか問題で絞っていない）。1 週間を 1 時間ごとに描くと 168 本、学期
+#: 全体を 1 日ごとに描くと 120 本になり、携帯の幅では形が読めない。
 HOURLY_SPAN = timedelta(hours=48)
 DAILY_SPAN = timedelta(days=62)
 #: 横軸に出す目盛りの数の上限。全部の棒に書くと字が重なる。
 TIMELINE_LABELS = 8
 #: 「締切の直前」とみなす幅。駆け込みがどれだけあるかを数で言う。
 DUE_RUSH = timedelta(hours=24)
-#: 締切前を 1 時間ごとに描く幅（2026-10-22）。1 週間の演習は推移が 1 日ごとになり、
-#: 締切当日の何時に集まったのかが読めなかった。
-DUE_CLOSEUP = timedelta(hours=48)
-#: 締切前の図で目盛りを書く間隔（時）。
-CLOSEUP_LABEL_HOURS = 6
+#: 公開から締切までを 1 時間ごとに描く上限（2026-12-03）。これより長い期間は
+#: 棒が 1px を切るので描かない（1 日ごとの図だけにする）。
+HOURLY_WINDOW_LIMIT = timedelta(days=31)
+#: 1 時間ごとの図で目盛りを書く間隔の候補（時）。日をまたぐ間隔は 24 の倍数。
+HOURLY_LABEL_STEPS = (1, 2, 3, 6, 12, 24, 48, 72, 96, 168)
 HOURS_PER_DAY = 24
+WIDTH_HOUR = "1 時間"
+WIDTH_DAY = "1 日"
+WIDTH_WEEK = "1 週"
 
 
 @dataclass(frozen=True)
@@ -421,64 +424,120 @@ class TimeBin:
     count: int
     #: 横軸に目盛りを書く棒か（`TIMELINE_LABELS`）。
     labelled: bool = False
-    #: 締切がこの棒の中にあるか。
-    has_due: bool = False
 
 
 @dataclass(frozen=True)
 class Timeline:
-    """提出がいつ来たか（2026-10-22）。**実際の日時の推移と、時刻帯の 2 つを持つ。**
+    """提出がいつ来たか（2026-10-22・2026-12-03 に 3 枚へ）。
 
-    推移は締切との関係（駆け込み・出足）を、時刻帯は日付をまたいだ癖（深夜・
-    授業中）を見せる ── 片方からもう片方は読めない。
+    問題セットか問題で絞ると公開と締切が決まるので、**公開から締切までを
+    1 日ごと（`bins`）と 1 時間ごと（`hourly`）に描き、締切後の提出は 1 本に
+    まとめる**（`after_due`）。絞っていなければ回ごとに締切が違うので、
+    提出の範囲に合わせて棒の幅を変えた 1 枚（`bins`）だけを描く。
+    時刻帯（`hours`）は日付をまたいだ癖（深夜・授業中）を見せる。
 
     **採点待ちも数える。** 点の図ではなく、提出が来た時刻の図である。
     """
 
     bins: tuple[TimeBin, ...] = ()
-    #: 棒 1 本の幅の呼び名（「1 時間」「1 日」「1 週」）。
+    #: `bins` の棒 1 本の幅の呼び名（「1 時間」「1 日」「1 週」）。
     width: str = ""
+    #: 公開から締切までを 1 時間ごとに描いた棒。締切が無いか、長すぎれば空。
+    hourly: tuple[TimeBin, ...] = ()
     hours: tuple[int, ...] = (0,) * HOURS_PER_DAY
     total: int = 0
     trials: int = 0
-    #: 絞り込んだ問題セット・問題の締切。絞っていなければ None（回ごとに違う）。
+    #: 絞り込んだ問題セット・問題の公開と締切。絞っていなければ None（回ごとに違う）。
+    opens_at: datetime | None = None
     due_at: datetime | None = None
     #: 締切前 `DUE_RUSH` のうちに来た件数と、締切より後に来た件数。
     before_due: int = 0
     after_due: int = 0
-    #: 締切前 `DUE_CLOSEUP` を 1 時間ごとに描いた棒。推移が既に 1 時間ごとなら空
-    #: （同じ図を 2 度出さない）。締切が無くても空。
-    closeup: tuple[TimeBin, ...] = ()
+
+    @property
+    def windowed(self) -> bool:
+        """公開から締切までの図か（締切後を 1 本にまとめて添える）。"""
+        return self.due_at is not None and self.width == WIDTH_DAY
 
     @property
     def peak(self) -> int:
-        return max((b.count for b in self.bins), default=0)
+        late = self.after_due if self.windowed else 0
+        return max([b.count for b in self.bins] + [late])
+
+    @property
+    def hourly_peak(self) -> int:
+        return max([b.count for b in self.hourly] + [self.after_due])
 
     @property
     def hour_peak(self) -> int:
         return max(self.hours, default=0)
 
-    @property
-    def closeup_peak(self) -> int:
-        return max((b.count for b in self.closeup), default=0)
-
 
 def _floor(moment: datetime, width: str) -> datetime:
     """棒の区切りの始まりへ切り下げる（表示のタイムゾーンで）。"""
     hour = moment.replace(minute=0, second=0, microsecond=0)
-    if width == "1 時間":
+    if width == WIDTH_HOUR:
         return hour
     day = hour.replace(hour=0)
-    if width == "1 日":
+    if width == WIDTH_DAY:
         return day
     return day - timedelta(days=day.weekday())  # 週は月曜から
 
 
 def _step(start: datetime, width: str) -> datetime:
     """次の区切り。**壁時計で足す** ── 夏時間のある地域で日の区切りがずれない。"""
-    delta = {"1 時間": timedelta(hours=1), "1 日": timedelta(days=1)}.get(width)
+    delta = {WIDTH_HOUR: timedelta(hours=1), WIDTH_DAY: timedelta(days=1)}.get(width)
     naive = start.replace(tzinfo=None) + (delta or timedelta(days=7))
     return naive.replace(tzinfo=start.tzinfo)
+
+
+def _starts(first: datetime, last: datetime, width: str, *, inclusive: bool) -> list[datetime]:
+    """`first` から `last` までの区切りの始まり。`inclusive` でなければ `last` を含む棒で止める。"""
+    starts: list[datetime] = []
+    cursor = _floor(first, width)
+    while cursor <= last if inclusive else cursor < last:
+        starts.append(cursor)
+        cursor = _step(cursor, width)
+    return starts or [_floor(first, width)]
+
+
+def _count_into(starts: list[datetime], moments: list[datetime]) -> list[int]:
+    """整列済みの `moments` を区切りに振り分ける。範囲の外は端の棒に入れる。"""
+    counts = [0] * len(starts)
+    index = 0
+    for moment in moments:
+        while index + 1 < len(starts) and starts[index + 1] <= moment:
+            index += 1
+        counts[index] += 1
+    return counts
+
+
+def _bins(
+    starts: list[datetime], counts: list[int], width: str, labelled: list[bool]
+) -> tuple[TimeBin, ...]:
+    return tuple(
+        TimeBin(start=start, end=_step(start, width), count=count, labelled=label)
+        for start, count, label in zip(starts, counts, labelled, strict=True)
+    )
+
+
+def _every(starts: list[datetime]) -> list[bool]:
+    """目盛りを `TIMELINE_LABELS` 本以下に間引く（等間隔）。"""
+    every = max(1, -(-len(starts) // TIMELINE_LABELS))
+    return [position % every == 0 for position in range(len(starts))]
+
+
+def _hourly_labels(starts: list[datetime]) -> list[bool]:
+    """1 時間ごとの図の目盛り。**時刻のきりのよい棒に書く**（0 時・6 時など）。"""
+    step = next(
+        (s for s in HOURLY_LABEL_STEPS if len(starts) / s <= TIMELINE_LABELS),
+        HOURLY_LABEL_STEPS[-1],
+    )
+    if step < HOURS_PER_DAY:
+        return [start.hour % step == 0 for start in starts]
+    days = step // HOURS_PER_DAY
+    origin = starts[0].date()
+    return [start.hour == 0 and (start.date() - origin).days % days == 0 for start in starts]
 
 
 def timeline_for(
@@ -486,83 +545,60 @@ def timeline_for(
     filters: Filters,
     *,
     count_trials: bool = False,
+    opens_at: datetime | None = None,
     due_at: datetime | None = None,
 ) -> Timeline:
-    """提出時刻の図。数える行は得点の分布と同じ（`_counted`）。"""
+    """提出時刻の図。数える行は得点の分布と同じ（`_counted`）。
+
+    `due_at` があれば公開（`opens_at`、無ければ最初の提出）から締切までを描く。
+    公開より前の提出は最初の棒に入れる（落とすと件数が合わなくなる）。
+    """
     counted, trials = _counted(rows, filters, count_trials=count_trials)
     zone = webui.display_zone()
     moments = sorted(
         local for row in counted if (local := webui.to_local(row.submitted_at)) is not None
     )
     if not moments:
-        return Timeline(total=len(counted), trials=trials, due_at=due_at)
+        return Timeline(total=len(counted), trials=trials, opens_at=opens_at, due_at=due_at)
 
     hours = [0] * HOURS_PER_DAY
     for moment in moments:
         hours[moment.hour] += 1
 
-    span = moments[-1] - moments[0]
-    width = "1 時間" if span <= HOURLY_SPAN else "1 日" if span <= DAILY_SPAN else "1 週"
-    due_local = None if due_at is None else due_at.astimezone(zone)
-    starts: list[datetime] = []
-    cursor = _floor(moments[0], width)
-    while cursor <= moments[-1]:
-        starts.append(cursor)
-        cursor = _step(cursor, width)
-    counts = [0] * len(starts)
-    index = 0
-    for moment in moments:
-        while index + 1 < len(starts) and starts[index + 1] <= moment:
-            index += 1
-        counts[index] += 1
-    every = max(1, -(-len(starts) // TIMELINE_LABELS))
-    bins = tuple(
-        TimeBin(
-            start=start,
-            end=_step(start, width),
-            count=count,
-            labelled=position % every == 0,
-            has_due=due_local is not None and start <= due_local < _step(start, width),
-        )
-        for position, (start, count) in enumerate(zip(starts, counts, strict=True))
+    base = Timeline(
+        hours=tuple(hours), total=len(counted), trials=trials, opens_at=opens_at, due_at=due_at
     )
-    before = after = 0
-    closeup: tuple[TimeBin, ...] = ()
-    if due_local is not None:
-        before = sum(1 for m in moments if due_local - DUE_RUSH <= m <= due_local)
-        after = sum(1 for m in moments if m > due_local)
-        if width != "1 時間":
-            closeup = _closeup(moments, due_local)
-    return Timeline(
-        bins=bins,
-        width=width,
-        hours=tuple(hours),
-        total=len(counted),
-        trials=trials,
-        due_at=due_at,
+    if due_at is None:
+        span = moments[-1] - moments[0]
+        width = (
+            WIDTH_HOUR if span <= HOURLY_SPAN else WIDTH_DAY if span <= DAILY_SPAN else WIDTH_WEEK
+        )
+        starts = _starts(moments[0], moments[-1], width, inclusive=True)
+        bins = _bins(starts, _count_into(starts, moments), width, _every(starts))
+        return replace(base, bins=bins, width=width)
+
+    due_local = due_at.astimezone(zone)
+    opened = moments[0] if opens_at is None else min(opens_at.astimezone(zone), moments[0])
+    opened = min(opened, due_local)
+    # 締切ちょうどは締切前に数える（`after_due` と同じ境）。
+    inside = [m for m in moments if m <= due_local]
+    after = len(moments) - len(inside)
+    before = sum(1 for m in inside if due_local - DUE_RUSH <= m)
+
+    days = _starts(opened, due_local, WIDTH_DAY, inclusive=False)
+    daily = _bins(days, _count_into(days, inside), WIDTH_DAY, _every(days))
+    hourly: tuple[TimeBin, ...] = ()
+    if due_local - opened <= HOURLY_WINDOW_LIMIT:
+        slots = _starts(opened, due_local, WIDTH_HOUR, inclusive=False)
+        hourly = _bins(slots, _count_into(slots, inside), WIDTH_HOUR, _hourly_labels(slots))
+    return replace(
+        base,
+        bins=daily,
+        width=WIDTH_DAY,
+        hourly=hourly,
         before_due=before,
         after_due=after,
-        closeup=closeup,
     )
-
-
-def _closeup(moments: list[datetime], due_local: datetime) -> tuple[TimeBin, ...]:
-    """締切前 `DUE_CLOSEUP` を 1 時間ごとに。最後の棒は締切を含む棒。"""
-    bins: list[TimeBin] = []
-    cursor = _floor(due_local - DUE_CLOSEUP, "1 時間")
-    while cursor <= due_local:
-        end = _step(cursor, "1 時間")
-        bins.append(
-            TimeBin(
-                start=cursor,
-                end=end,
-                count=sum(1 for m in moments if cursor <= m < end),
-                labelled=cursor.hour % CLOSEUP_LABEL_HOURS == 0,
-                has_due=cursor <= due_local < end,
-            )
-        )
-        cursor = end
-    return tuple(bins)
 
 
 #: 一覧が一度に読む上限（#233）。数千件を一度に描かないための仕組みで、

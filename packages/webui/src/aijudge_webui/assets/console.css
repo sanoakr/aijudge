@@ -298,10 +298,13 @@ h2[id]{scroll-margin-top:16px}
    はみ出し、その棒の目盛りだけが下にずれていた。 */
 .hist.timeline .x,.hist.hours .x{white-space:nowrap;overflow:visible;font-size:.66rem;
   line-height:1;min-height:1em;flex:none}
-.hist.timeline .bar.due::before{flex:none}
-/* 締切を含む棒。**色だけに頼らない** ── 上に「締切」の字も添える。 */
-.hist.timeline .bar.due .fill{background:var(--shu)}
-.hist.timeline .bar.due::before{content:"締切";font-size:.62rem;color:var(--shu);white-space:nowrap}
+/* 締切後の提出を 1 本にまとめた棒（2026-12-03）。**色だけに頼らない** ── 目盛りに
+   「締切後」と書く。1 時間ごとの図でも読めるよう、幅は他の棒に合わせず固定する。 */
+.hist.timeline .bar.late{flex:none;width:2.6rem;margin-left:4px}
+.hist.timeline .bar.late .fill{background:var(--shu)}
+.hist.timeline .bar.late .x{color:var(--shu)}
+/* 公開から締切までの 1 時間ごとの図は 1 週間で 168 本になる。隙間を無くして棒を残す。 */
+.hist.timeline.hourly{gap:0}
 .hist.hours .fill{background:var(--ai)}
 /* 1 行に並ぶ入力は**高さを揃える**。select と input で既定の余白が違い、
    並べると段差になる。 */
