@@ -24,6 +24,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 import rubric
+import rubric_2026_common as common
 
 from aijudge_analytics.metrics import quadratic_weighted_kappa
 
@@ -32,6 +33,11 @@ def load(name: str) -> dict[str, dict[str, float]]:
     path = rubric.RUNS / f"{name}.json"
     rows = json.loads(path.read_text("utf-8"))
     return {r["login"]: {c: s["level"] for c, s in r["scores"].items()} for r in rows}
+
+
+def points(levels: dict[str, float]) -> float:
+    """段階（2 回の平均なら x.5 もある）から基本点を出す。"""
+    return sum(common.points_of(rubric.CRITERIA, rubric.POINTS, c, levels[c]) for c in rubric.CODES)
 
 
 def build_consensus() -> dict[str, dict[str, float]]:
@@ -86,26 +92,29 @@ def fmt(v: float | None, signed: bool = True) -> str:
 
 def compare(truth: dict, other: dict, code: str | None) -> dict:
     logins = sorted(set(truth) & set(other))
-    if code is None:  # 合計
+    if code is None:  # 合計（点。段階を 0.5 刻みの切り捨てで点にしてから足す）
         pairs = [
-            (sum(truth[x].values()), sum(other[x][c] for c in rubric.CODES))
+            (points(truth[x]), points(other[x]))
             for x in logins
             if all(c in other[x] for c in rubric.CODES)
         ]
         top = rubric.TOTAL_MAX
+        # QWK は 0.5 刻みの点を 2 倍して整数の目盛りで見る
+        scale = 2
     else:
         pairs = [(truth[x][code], other[x][code]) for x in logins if code in other[x]]
         top = rubric.MAX_LEVEL[code]
+        scale = 1
     if not pairs:
         return {"n": 0}
     t = [p[0] for p in pairs]
     o = [p[1] for p in pairs]
-    t_int = [math.floor(v + 0.5) for v in t]
-    o_int = [round(v) for v in o]
+    t_int = [math.floor(v * scale + 0.5) for v in t]
+    o_int = [round(v * scale) for v in o]
     return {
         "n": len(pairs),
         "rho": spearman(t, o),
-        "qwk": quadratic_weighted_kappa(t_int, o_int, list(range(top + 1)))
+        "qwk": quadratic_weighted_kappa(t_int, o_int, list(range(top * scale + 1)))
         if len(set(t_int + o_int)) > 1
         else None,
         "mae": statistics.fmean(abs(a - b) for a, b in pairs),
@@ -130,12 +139,12 @@ def main() -> int:
             print(f"  {name}: runs/{name}.json がありません — 飛ばします", file=sys.stderr)
 
     lines = [f"## {rubric.SUBJECT}（n = {len(truth)}）", ""]
-    tsd = statistics.pstdev([sum(v.values()) for v in truth.values()])
-    tmean = statistics.fmean([sum(v.values()) for v in truth.values()])
+    tsd = statistics.pstdev([points(v) for v in truth.values()])
+    tmean = statistics.fmean([points(v) for v in truth.values()])
     lines.append(f"仮の正解の合計: 平均 {tmean:.2f} / {rubric.TOTAL_MAX}、σ {tsd:.2f}")
     lines.append("")
     for code in [None, *rubric.CODES]:
-        label = "合計" if code is None else f"{code}（0〜{rubric.MAX_LEVEL[code]}）"
+        label = "合計（点）" if code is None else f"{code}（0〜{rubric.MAX_LEVEL[code]}）"
         lines.append(f"### {label}")
         lines.append("")
         lines.append("| 採点者 | n | ρ | QWK | 平均絶対差 | 偏り | σ |")

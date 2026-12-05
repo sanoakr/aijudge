@@ -1,13 +1,17 @@
 """2026 年度 テーマ B（新しいプロトコルの設計と実装）のルーブリック。
 
 教員が重視するのは**設計したプロトコルの独自性**と**考察の妥当性・深さ**である。
-20 点のうち 12 点をこの 3 観点に置く。
+基本 15 点のうち 12 点をこの 3 観点に置く（教員の指示・2026-12-05）。
 
-    体裁 2 / 仕様の明確さ 3 / 実装と試験 3 / 独自性 5 / 考察の妥当性 3 / 考察の深さ 4 = 20 点
+    体裁 1 / 仕様の明確さ 1 / 実装と試験 1 / 独自性 7 / 考察の妥当性 2 / 考察の深さ 3 = 15 点
+    ＋α 5 点（教員が確認のときに付ける。AI は付けない）
 
-段階＝点。+α は自動では付けず、独自性が最上段のものを教員が見て決める。
+段階は観点ごとの目盛りで、点は「段階の割合 × 配点」を 0.5 刻みで切り捨てる。
 
-**独自性の目盛りは「目的から設計が導かれているか」に置く。** 課題文は、
+**独自性の目盛りは「目的から設計が導かれているか」に置く。** スライドの
+MEMO プロトコルのままは 0、MEMO に機能を足したものは 1 にとどめる。自分の目的で
+命令を立て直したものは、形が MEMO と同じ（登録・取得の 1 往復の並び）でも 2 とする
+（教員の指示・2026-12-05）。 課題文は、
 スライドの MEMO プロトコルを写したり手直ししたりしないこと、既存のプロトコル
 （HTTP など）を実装しないことを求めている。目的が珍しいことよりも、目的に
 合わせた設計上の判断（メッセージの区切り・状態・同時接続・エラーの決め方）が
@@ -29,6 +33,17 @@ DESCRIPTOR_SOURCE = common.DESCRIPTOR_SOURCE
 STUDENT_RE = common.STUDENT_RE
 
 POINTS = {
+    "format": 1,
+    "spec": 1,
+    "implementation": 1,
+    "originality": 7,
+    "discussion_validity": 2,
+    "discussion_depth": 3,
+}
+TOTAL_POINTS = sum(POINTS.values())
+assert TOTAL_POINTS == common.TOTAL_BASE
+# 段階の上限（点ではない）。点は段階から `common.floor_points` で出す。
+MAX_LEVEL = {
     "format": 2,
     "spec": 3,
     "implementation": 3,
@@ -36,9 +51,9 @@ POINTS = {
     "discussion_validity": 3,
     "discussion_depth": 4,
 }
-TOTAL_POINTS = sum(POINTS.values())
-MAX_LEVEL = dict(POINTS)
-TOTAL_WEIGHT = {code: 1 for code in POINTS}
+# rubric.total（段階×重み）用の近似で、切り捨ては入らない。
+# 点の比較は common.points_of を使う。
+TOTAL_WEIGHT = {code: POINTS[code] / MAX_LEVEL[code] for code in POINTS}
 TOTAL_MAX = TOTAL_POINTS
 HUMAN_COLUMN = {code: code for code in POINTS}
 
@@ -52,7 +67,7 @@ def _weight(code: str) -> float:
 CRITERIA = [
     {
         "code": "format",
-        "title": "レポートとしての体裁（2 点）",
+        "title": "レポートとしての体裁（1 点）",
         "description": (
             "含むべき 6 項目（タイトル・目的・仕様・実装・結果・考察）と、口頭試問に対応できる"
             "曜日・講時の候補（3 つ以上）が書かれているか。項目ごとに有無を数える。"
@@ -60,11 +75,11 @@ CRITERIA = [
         ),
         "weight": _weight("format"),
         "evaluator": "checklist_ai_judge",
-        "levels": common.FORMAT_LEVELS,
+        "levels": common.format_levels(POINTS["format"]),
     },
     {
         "code": "spec",
-        "title": "仕様の明確さ（3 点）",
+        "title": "仕様の明確さ（1 点）",
         "description": (
             "メッセージの一覧（形式・区切り・文字コード）、やり取りの順序の図、エラーの決め方と"
             "そう決めた理由が書かれ、別の人がこの仕様だけでクライアントかサーバを実装できるか。"
@@ -91,12 +106,13 @@ CRITERIA = [
                     "メッセージの形式・区切り・順序の図・エラーの扱いと理由がそろい、この仕様"
                     "だけで別の人が実装できる",
                 ),
-            ]
+            ],
+            POINTS["spec"],
         ),
     },
     {
         "code": "implementation",
-        "title": "実装と試験（3 点）",
+        "title": "実装と試験（1 点）",
         "description": (
             "クライアントとサーバが Python のソケットで仕様どおりに実装され、実行例が"
             "示されているか。正しくない使い方（誤ったコマンド・形式）や、途中で切れた接続"
@@ -119,34 +135,50 @@ CRITERIA = [
                     "正常系に加え、誤った入力と途中の切断を試し、仕様で決めたとおりに振る舞うこと"
                     "（または違ったこと）を示している",
                 ),
-            ]
+            ],
+            POINTS["implementation"],
         ),
     },
     {
         "code": "originality",
-        "title": "プロトコル設計の独自性（5 点）",
+        "title": "プロトコル設計の独自性（7 点）",
         "description": (
-            "目的から自分で考えたプロトコルか。スライドの MEMO プロトコルや既存のプロトコル"
-            "（HTTP・エコー・単純なチャットなど）の写しや手直しは低い。目的が珍しいことより、"
-            "目的に合わせた設計上の判断（メッセージの区切り・状態の持ち方・同時接続・"
-            "順序・エラーの決め方）が自分のもので、その理由が書かれているかで判断する。"
+            "目的から自分で考えたプロトコルか。課題の主眼はプロトコルを設計することにある。"
+            "**スライドの MEMO プロトコルのまま（名前や文言を替えただけを含む）は 0。"
+            "MEMO を土台にコマンドや機能を足したものは、足した量にかかわらず 1 にとどめる。**"
+            "自分の目的に合わせて命令を立て直したものは、形が MEMO と同じ（登録・取得の 1 往復を"
+            "並べただけ）でも 2 とする。"
+            "既存のプロトコル（HTTP など）の写しも 0、エコー・単純なチャットを少し変えた程度は 1。"
+            "（MEMO プロトコル: 名前を付けてメモをサーバに預け、あとで取り出す。命令は"
+            "`PUT 名前 内容`・`GET 名前`・`QUIT`、返事は `200 OK`／`200 内容`・`404 NOT FOUND`・"
+            "`400 BAD REQUEST`・`200 BYE`。命令も返事も UTF-8 の 1 行で、知らない命令には 400 を"
+            "返して接続は切らない。）"
+            "目的が珍しいことより、目的に合わせた設計上の判断（メッセージの区切り・状態の持ち方・"
+            "同時接続・順序・エラーの決め方）が自分のもので、その理由が書かれているかで判断する。"
         ),
         "weight": _weight("originality"),
         "evaluator": "rubric_ai_judge",
         "levels": common.levels(
             [
-                (0, "無い", "プロトコルを設計していない、または既存のプロトコルや MEMO の写し"),
+                (
+                    0,
+                    "MEMO のまま",
+                    "プロトコルを設計していない、スライドの MEMO プロトコルのまま（名前や文言を"
+                    "替えただけを含む）、または既存のプロトコルの写し",
+                ),
                 (
                     1,
-                    "手直し",
-                    "MEMO や講義の例・エコー・単純なチャットを少し変えた程度で、目的から"
-                    "導いた設計が無い",
+                    "MEMO に機能を足した",
+                    "MEMO を土台にコマンドや機能を足したもの（足した量にかかわらず）、または"
+                    "エコー・単純なチャットを少し変えた程度で、目的から導いた設計が無い",
                 ),
                 (
                     2,
                     "目的はある",
-                    "自分の目的はあるが、設計は 1 往復の要求・応答の並びで、目的に特有の判断"
-                    "（状態・区切り・エラー）がほとんど無い",
+                    "自分の目的に合わせて命令を立てているが、設計は登録・取得などの 1 往復の"
+                    "要求・応答の並び（MEMO と同じ型）で、"
+                    "目的に特有の判断（状態・区切り・エラー）が"
+                    "ほとんど無い",
                 ),
                 (
                     3,
@@ -166,12 +198,13 @@ CRITERIA = [
                     "既存のプロトコルでは扱いにくい独自の問題を立て、それを解くための設計を"
                     "理由つきで組み立てており、他の受講者と明らかに違う",
                 ),
-            ]
+            ],
+            POINTS["originality"],
         ),
     },
     {
         "code": "discussion_validity",
-        "title": "考察の妥当性（3 点）",
+        "title": "考察の妥当性（2 点）",
         "description": (
             "考察の主張（仕様の限界・できないこと・直し方）が、自分の実装と試した結果に"
             "基づいているか。TCP・ソケットについての説明が技術的に正しいか（例: send と recv の"
@@ -179,11 +212,11 @@ CRITERIA = [
         ),
         "weight": _weight("discussion_validity"),
         "evaluator": "rubric_ai_judge",
-        "levels": common.DISCUSSION_VALIDITY_LEVELS,
+        "levels": common.discussion_validity_levels(POINTS["discussion_validity"]),
     },
     {
         "code": "discussion_depth",
-        "title": "考察の深さ（4 点）",
+        "title": "考察の深さ（3 点）",
         "description": (
             "仕様の限界（何ができないか）を、どこまで仕組みに踏み込んで説明しているか"
             "（例: メッセージの区切り、同時接続、途中の切断、不正な入力、文字コード、"
@@ -192,7 +225,7 @@ CRITERIA = [
         ),
         "weight": _weight("discussion_depth"),
         "evaluator": "rubric_ai_judge",
-        "levels": common.DISCUSSION_DEPTH_LEVELS,
+        "levels": common.discussion_depth_levels(POINTS["discussion_depth"]),
     },
 ]
 
