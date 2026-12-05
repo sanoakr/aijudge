@@ -8,6 +8,8 @@ requires-python = ">=3.12"
 dependencies = [
     "aijudge-core",
     "aijudge-grading",
+    # 重さが名指したホストが学内かを、プロファイルを読んだ時点で確かめる（P7）。
+    "aijudge-llm-gateway",
     "aijudge-submission",
     "aijudge-authoring",
     "aijudge-persistence",
@@ -34,6 +36,7 @@ packages = ["src/aijudge_grader"]
 [tool.uv.sources]
 aijudge-core = { workspace = true }
 aijudge-grading = { workspace = true }
+aijudge-llm-gateway = { workspace = true }
 aijudge-submission = { workspace = true }
 aijudge-authoring = { workspace = true }
 aijudge-persistence = { workspace = true }

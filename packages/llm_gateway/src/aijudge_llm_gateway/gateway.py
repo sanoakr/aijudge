@@ -18,12 +18,12 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from .provider import EmbeddingProvider, Provider
+from .provider import EmbeddingProvider, FallbackProvider, OllamaProvider, Provider
 from .types import (
     CapabilityMismatch,
     ChatMessage,
@@ -43,6 +43,17 @@ from .types import (
 TRUNCATED_FINISH_REASONS = frozenset({"length"})
 
 T = TypeVar("T", bound=BaseModel)
+
+#: 観点の重さが名指したホスト（`base_url`）に付ける名前。`StructuredResult.provider`
+#: に入り、採点の出所（P8）に「共有の主系・従系ではなく、名指したホストが答えた」と残る。
+#: どのホストかは同じ記録の `judge_model.base_url` にある。
+JUDGE_HOST_PROVIDER_NAME = "judge_host"
+
+
+def _ollama_host(base_url: str) -> Provider:
+    """名指されたホストのプロバイダ。学内かどうかは URL から決まる（`is_local_url`）。"""
+    return OllamaProvider(base_url, name=JUDGE_HOST_PROVIDER_NAME)
+
 
 _FENCE_RE = re.compile(r"```(?:json)?\s*(?P<body>.*?)```", re.DOTALL)
 
@@ -141,24 +152,82 @@ class StructuredResult[TModel: BaseModel](BaseModel):
 
 
 class LlmGateway:
-    """プロバイダの前段。アプリはここしか呼ばない。"""
+    """プロバイダの前段。アプリはここしか呼ばない。
 
-    def __init__(self, provider: Provider, *, max_attempts: int = 3) -> None:
+    観点の重さが別のホストを名指したとき（`JudgeModel.base_url`）の経路も、
+    ここで組む（`_route`）。評価器はゲートウェイを 1 つしか持たず、ホストごとに
+    ゲートウェイを作り分ける場所が評価器の外に無い ── だからホストのプロバイダを
+    URL ごとに作って覚えておくのはゲートウェイの仕事にした。`host_provider` は
+    その作り方で、試験では替え玉を渡す。
+    """
+
+    def __init__(
+        self,
+        provider: Provider,
+        *,
+        max_attempts: int = 3,
+        host_provider: Callable[[str], Provider] | None = None,
+    ) -> None:
         self._provider = provider
         self._max_attempts = max_attempts
+        self._host_provider = host_provider or _ollama_host
+        # URL ごとのホスト、(URL, 共有の経路へ落とすか) ごとの経路。毎回作り直すと
+        # `FallbackProvider` の検査が呼び出しのたびに走るだけで、得るものが無い。
+        self._hosts: dict[str, Provider] = {}
+        self._routes: dict[tuple[str, bool], Provider] = {}
 
     @property
     def provider_name(self) -> str:
         return self._provider.name
 
-    def _check_policy(self, data_class: DataClass) -> None:
-        if data_class is DataClass.PERSONAL and not self._provider.capabilities.local:
+    def _route(self, base_url: str | None, fallback_model: str | None) -> Provider:
+        """この呼び出しを送るプロバイダ。
+
+        - `base_url` が無ければ共有の経路（主系 → 従系）そのもの
+        - あれば、そのホストを主系にする。`fallback_model` があれば、ホストが
+          落ちたときだけ共有の経路へ `fallback_model` で回す（`FallbackProvider` が
+          モデル名を差し替え、共有の経路の従系でも同じ名前で呼ぶ）
+        - `fallback_model` が無ければ回さない。共有の経路に同じモデルがある保証は無い
+
+        **学内と認められないホストは送る前に断る**（P7）。データ区分を問わない ──
+        観点の採点に使うホストで、学習者のデータを運ぶために書かれる設定だからである。
+        採点ワーカーはプロファイルを読んだ時点でも同じ規則で断っている
+        （`aijudge_grader.worker`）ので、ここに来るのはそれを通らない呼び出し元だけである。
+        """
+        if base_url is None:
+            return self._provider
+        key = (base_url, fallback_model is not None)
+        cached = self._routes.get(key)
+        if cached is not None:
+            return cached
+        host = self._hosts.get(base_url)
+        if host is None:
+            host = self._host_provider(base_url)
+            if not host.capabilities.local:
+                raise PolicyViolation(
+                    f"judge model host {base_url!r} is not a permitted local host "
+                    f"(set AIJUDGE_LLM_LOCAL_DOMAINS); see design principle P7"
+                )
+            self._hosts[base_url] = host
+        route: Provider = host
+        if fallback_model is not None:
+            try:
+                route = FallbackProvider(host, self._provider)
+            except ValueError as exc:
+                # 共有の経路が学外。ホストが落ちた瞬間に学外へ流れる経路になる。
+                raise PolicyViolation(str(exc)) from exc
+        self._routes[key] = route
+        return route
+
+    def _check_policy(self, data_class: DataClass, provider: Provider | None = None) -> None:
+        provider = provider or self._provider
+        if data_class is DataClass.PERSONAL and not provider.capabilities.local:
             raise PolicyViolation(
                 f"refusing to send learner data to non-local provider "
-                f"{self._provider.name!r}; see design principle P7"
+                f"{provider.name!r}; see design principle P7"
             )
 
-    def _check_vision(self, images: tuple[str, ...]) -> None:
+    def _check_vision(self, images: tuple[str, ...], provider: Provider | None = None) -> None:
         """画像を読めない相手に画像を渡そうとしていないか。
 
         **呼ぶ前に落とす。** 渡してしまうと、モデルは画像を無視して本文だけで
@@ -166,9 +235,10 @@ class LlmGateway:
         作り話になる。運用機の主系は `gemma4:e4b`（vision なし）なので、
         画像を使う評価器の設定を間違えるとこれが起きる。
         """
-        if images and not self._provider.capabilities.vision:
+        provider = provider or self._provider
+        if images and not provider.capabilities.vision:
             raise CapabilityMismatch(
-                f"provider {self._provider.name!r} cannot read images; "
+                f"provider {provider.name!r} cannot read images; "
                 f"point the image path at a vision model "
                 f"(AIJUDGE_LLM_VISION_BASE_URL / AIJUDGE_LLM_VISION_MODEL)"
             )
@@ -216,6 +286,7 @@ class LlmGateway:
         repeat_penalty: float | None = None,
         fallback_model: str | None = None,
         num_ctx: int | None = None,
+        base_url: str | None = None,
         **values: object,
     ) -> StructuredResult[TModel]:
         """スキーマに合う応答を得るまで、上限回数まで再試行する。
@@ -227,9 +298,11 @@ class LlmGateway:
         `fallback_model` は従系に落ちたときに呼ぶモデル（`FallbackProvider`）。
         重いモデルは主系と従系で置けるものが違う（2026-11-13・観点ごとの重さ）。
         `num_ctx` は文脈長。None なら送らない（サーバの既定のまま）。
+        `base_url` は観点の重さが名指したホスト（`_route`）。None なら共有の経路。
         """
-        self._check_policy(data_class)
-        self._check_vision(images)
+        provider = self._route(base_url, fallback_model)
+        self._check_policy(data_class, provider)
+        self._check_vision(images, provider)
 
         messages = list(prompt.render(**values))
         if images:
@@ -240,7 +313,7 @@ class LlmGateway:
         last_error = ""
 
         for attempt in range(1, self._max_attempts + 1):
-            response = self._provider.complete(
+            response = provider.complete(
                 LlmRequest(
                     messages=tuple(messages),
                     model=model,
@@ -262,7 +335,7 @@ class LlmGateway:
                 # 本文を会話に足すとプロンプトが伸び、次はより早く切れる
                 # （`OutputTruncated` の説明）。
                 raise OutputTruncated(
-                    f"{self._provider.name}/{model} hit its output budget of "
+                    f"{provider.name}/{model} hit its output budget of "
                     f"{max_tokens} tokens before finishing; "
                     f"the answer is incomplete, not malformed"
                 )
@@ -292,7 +365,7 @@ class LlmGateway:
                 value=value,
                 model_id=response.model,
                 prompt_id=prompt.id,
-                provider=self._provider.name,
+                provider=provider.name,
                 attempts=attempt,
                 usage=Usage(
                     prompt_tokens=prompt_tokens,
@@ -302,7 +375,7 @@ class LlmGateway:
             )
 
         raise StructuredOutputError(
-            f"{self._provider.name}/{model} did not produce output matching "
+            f"{provider.name}/{model} did not produce output matching "
             f"{schema.__name__} in {self._max_attempts} attempts: {last_error[:500]}"
         )
 

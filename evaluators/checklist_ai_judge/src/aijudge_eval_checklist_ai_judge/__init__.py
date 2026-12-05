@@ -365,6 +365,8 @@ class ChecklistAiJudge:
                 model=model,
                 fallback_model=fallback_model,
                 num_ctx=num_ctx,
+                # 重さが別のホストを名指していればそこを主系にする（`JudgeModel.base_url`）。
+                base_url=request.judge_host(),
                 # 提出物は個人に紐づく。ローカルプロバイダ以外へは流れない（P7）。
                 data_class=DataClass.PERSONAL,
                 samples=samples,

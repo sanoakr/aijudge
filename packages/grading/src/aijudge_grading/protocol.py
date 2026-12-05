@@ -11,8 +11,9 @@ Evaluator は Python の entry point（グループ `aijudge.evaluators`）と�
 from __future__ import annotations
 
 from typing import Protocol, runtime_checkable
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from aijudge_core import (
     CriterionScore,
@@ -39,6 +40,16 @@ class JudgeModel(BaseModel):
     で呼ぶ ── 重いモデルは主系と従系で置けるものが違う（PAIR の 16 GB 機に載る
     MoE と、slab-llm にだけある 27B）。書かなければ従系でも同じ名前で呼ぶ。
     どちらの経路も学内に限る判定（P7）はゲートウェイがそのまま行う。
+
+    **`base_url` を書くと、この重さだけ別のホストを主系にする**（2026-12-05）。
+    重いモデルを載せたノードが共有の主系の後ろに無い構成のためにある。そのホストが
+    落ちたら、`fallback_model` があるときだけ共有の経路（主系 → 従系）へ
+    `fallback_model` で回る。無ければ回さない ── 共有の経路に同じモデルがある保証は
+    無く、無いモデルを指して落ちるより、評価器の失敗として人に回す方が原因が読める。
+    **学内と認められないホストは断る**（P7）。判定の規則は従系の URL と同じ
+    （`aijudge_llm_gateway.is_local_url`）で、採点ワーカーがプロファイルを読んだ時点で
+    落とし、ゲートウェイも送る前にもう一度断る。ここで見るのは URL の形だけである
+    ── 採点（S5）は LLM ゲートウェイ（S6）を import しない（ADR 0001）。
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -53,6 +64,20 @@ class JudgeModel(BaseModel):
     # 10 月以降の切り詰めは 0 件）。違う値を送ると ollama はモデルを読み直すので、
     # 既定と違う長さが本当に要るときだけ書く。
     num_ctx: int | None = Field(default=None, gt=0)
+    # この重さの主系にする ollama のホスト（例 `http://llm.example.ac.jp:11434`）。
+    # **書かなければ共有の主系**（`AIJUDGE_LLM_BASE_URL`）。
+    base_url: str | None = Field(default=None, min_length=1)
+
+    @field_validator("base_url")
+    @classmethod
+    def _base_url_names_a_host(cls, value: str | None) -> str | None:
+        """http(s) でホストを名指す URL だけを受ける。学内かどうかはここでは決めない。"""
+        if value is None:
+            return None
+        parts = urlsplit(value)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError(f"base_url must be an http(s) URL naming a host: {value!r}")
+        return value
 
 
 class EvaluationRequest(BaseModel):
@@ -105,6 +130,15 @@ class EvaluationRequest(BaseModel):
         if chosen is None:
             return default, None, None
         return chosen.model, chosen.fallback_model, chosen.num_ctx
+
+    def judge_host(self) -> str | None:
+        """この観点の主系にするホスト（`JudgeModel.base_url`）。None は共有の主系。
+
+        `model_choice` の組に足さず別にしたのは、評価器が
+        `gateway.complete_structured(..., base_url=...)` へそのまま渡すだけの値で、
+        モデルの選び方とは別の問い（どこへ送るか）だからである。
+        """
+        return None if self.judge_model is None else self.judge_model.base_url
 
 
 class EvaluationOutcome(BaseModel):
