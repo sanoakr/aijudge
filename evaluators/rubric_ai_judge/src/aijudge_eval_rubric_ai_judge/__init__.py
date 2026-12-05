@@ -47,6 +47,24 @@ EVALUATOR_ID = "rubric_ai_judge"
 ENV_SAMPLES = "AIJUDGE_JUDGE_SAMPLES"
 DEFAULT_SAMPLES = 3
 
+#: 学習者向けの短い説明を書かせるかの設定名（`evaluator_options.rubric_ai_judge`・
+#: ADR 0035）。**既定は書かせない** ── 書かせるとプロンプトの版が変わる（P8）。
+OPTION_LEARNER_FEEDBACK = "learner_feedback"
+#: 学習者向けの説明の上限（文字）。1〜2 文で足りる長さにし、超えたら Gateway の
+#: 検証が誤りを添えて書き直させる。
+LEARNER_FEEDBACK_MAX_CHARS = 200
+
+#: 出力の上限（トークン）。**学習者向けの説明を書かせないときは今までと同じ 1200。**
+DEFAULT_MAX_TOKENS = 1200
+#: 学習者向けの説明を書かせるときの上限。1200 に 2 つ足した。
+#: - 学習者向けの欄: 上限 200 文字。日本語は gemma の語彙でもほぼ 1 文字 1 トークン
+#:   以下なので、鍵名と引用符を含めて 300 トークンあれば切れない
+#: - 教員向けの `rationale`: 1 つ上・1 つ下・段階が変わる条件まで書かせるので、
+#:   版 5 の「1 つ上にしなかった理由」だけの説明より長くなる。その分に 500
+#: 合わせて 2000。足りないと `OutputTruncated` で観点が未採点になり、余る分は
+#: 生成が早く終わるだけで費用にならない。
+LEARNER_FEEDBACK_MAX_TOKENS = 2000
+
 
 class EvidenceSpan(BaseModel):
     """モデルに引かせる根拠。行番号は提示した番号つきコードのもの。"""
@@ -73,6 +91,19 @@ class Verdict(BaseModel):
     # （実測でそうなった）。必須にして、空なら Gateway が再試行する。
     evidence: list[EvidenceSpan] = Field(min_length=1)
     rationale: str = Field(min_length=1, max_length=4000)
+
+
+class LearnerVerdict(Verdict):
+    """`learner_feedback: true` のときの出力（版 5-learner・ADR 0035）。
+
+    `rationale` は教員向けの詳しい説明、`learner_feedback` は学習者向けの短い説明。
+    **同じ応答の中で書かせる。** 別の呼び出しにすると、自己一貫性で残した判定と
+    学習者向けの説明が別の標本から来て、段階と説明が食い違いうる。
+    欄の順序は生成の順序でもある ── 段階と根拠を決めてから、それを言い換えさせる。
+    """
+
+    # 既定値を与えない（必須にする）。任意にするとモデルは書かずに済ませる（`evidence`）。
+    learner_feedback: str = Field(min_length=1, max_length=LEARNER_FEEDBACK_MAX_CHARS)
 
 
 PROMPT = PromptTemplate(
@@ -205,6 +236,76 @@ PROMPT = PromptTemplate(
 )
 
 
+def _learner_variant(template: str) -> str:
+    """版 5 の文面から、学習者向けの説明を書かせる変種を作る。
+
+    **版 5 の文面そのものは動かさない**（`learner_feedback` を使わない科目の採点は、
+    描画されるプロンプトまで 1 文字も変わらない・P8）。差し替えるのは `rationale` の
+    指示と、出力する JSON の形の 2 か所だけで、段階の選び方には触れていない。
+    差し替え元が見つからなければ import の時点で落とす ── 版 5 の文面を直したのに
+    こちらが黙って古いまま残るのを防ぐ。
+    """
+    replacements = (
+        (
+            """- **`rationale` には「1 つ上の段階にしなかった理由」を必ず書く。**
+  1 つ上に足りないものを提出物から具体的に挙げられないなら、
+  **その 1 つ上が正しい段階である。**
+""",
+            """- **`rationale` は担当教員が読む説明である。** 教員が段階を調整するかを
+  決められるよう、具体的に詳しく書く。
+  - なぜこの段階なのか、なぜ 1 つ上でも 1 つ下でもないのか
+  - それを支える提出物の行（行番号を挙げる）
+  - 提出物の何がどう変われば段階が変わるか
+- **`rationale` には「1 つ上の段階にしなかった理由」を必ず書く。**
+  1 つ上に足りないものを提出物から具体的に挙げられないなら、
+  **その 1 つ上が正しい段階である。**
+- **`learner_feedback` は学習者本人が読む説明である。** です・ます調の 1〜2 文で、
+  200 文字以内に収める。この評価が何を表しているかと、次に直すとよいことを
+  1 つだけ書く。
+  - 行番号、「段階 3」のような採点の内部の言葉、他の学習者のことは書かない。
+  - 評価基準や参照回答例の中身（答えそのもの）は書かない。学習者には見せていない。
+""",
+        ),
+        (
+            """  "rationale": "1 つ上にしなかった理由を含む日本語の説明"}}
+""",
+            """  "rationale": "教員向けの詳しい説明（上下にしない理由・根拠の行・変わる条件）",
+  "learner_feedback": "学習者向けの 1〜2 文の説明（です・ます調）"}}
+""",
+        ),
+    )
+    for before, after in replacements:
+        if template.count(before) != 1:
+            raise RuntimeError(f"rubric prompt v5 no longer contains {before[:40]!r}")
+        template = template.replace(before, after)
+    return template
+
+
+PROMPT_WITH_LEARNER_FEEDBACK = PromptTemplate(
+    name=PROMPT.name,
+    # **版 5 の変種である**（ADR 0035）。版 5 は `learner_feedback` を使わない科目の
+    # ために文面を凍らせたまま残すので、版を上げるのではなく枝にした。版 5 を直す
+    # ときはこちらも `<新しい版>-learner` に上げること。
+    version="5-learner",
+    system=PROMPT.system,
+    template=_learner_variant(PROMPT.template),
+)
+
+
+def learner_feedback_enabled(options: dict[str, object]) -> bool:
+    """`evaluator_options.rubric_ai_judge.learner_feedback` が有効か。
+
+    YAML の真偽値に加えて、画面から保存された文字列（"true" など）も受ける。
+    **分からない値は無効**とする ── 有効と取り違えるとプロンプトの版が黙って変わる。
+    """
+    value = options.get(OPTION_LEARNER_FEEDBACK, False)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "yes", "on", "1")
+    return False
+
+
 def number_lines(source: str) -> str:
     """モデルに行範囲を引かせるため、行番号を振って渡す。"""
     lines = source.replace("\r\n", "\n").split("\n")
@@ -314,10 +415,15 @@ class RubricAiJudge:
 
         samples = int(request.options.get("samples", self._samples))
         model, fallback_model, num_ctx = request.model_choice(self._model)
+        # 学習者向けの短い説明を書かせるか（ADR 0035）。書かせないときは版 5 の
+        # プロンプト・スキーマ・出力の上限のまま ── 既存の科目の採点は動かない（P8）。
+        for_learner = learner_feedback_enabled(request.options)
+        prompt = PROMPT_WITH_LEARNER_FEEDBACK if for_learner else PROMPT
+        schema: type[Verdict] = LearnerVerdict if for_learner else Verdict
         try:
             result = self._gateway.sample_structured(
-                PROMPT,
-                Verdict,
+                prompt,
+                schema,
                 model=model,
                 fallback_model=fallback_model,
                 num_ctx=num_ctx,
@@ -328,7 +434,7 @@ class RubricAiJudge:
                 samples=samples,
                 key="level",
                 timeout_seconds=request.timeout_seconds,
-                max_tokens=1200,
+                max_tokens=LEARNER_FEEDBACK_MAX_TOKENS if for_learner else DEFAULT_MAX_TOKENS,
                 statement=request.task_version.statement,
                 criterion_title=criterion.title,
                 criterion_description=criterion.description,
@@ -359,6 +465,13 @@ class RubricAiJudge:
 
         level = self._clamp_level(criterion, verdict.level)
         rationale = f"{verdict.observation.strip()} — {verdict.rationale}"
+        # **段階・根拠と同じ標本から取る。** `sample_structured` は多数決で勝った段階の
+        # 最初の標本を丸ごと返すので、教員向けの説明と学習者向けの説明は食い違わない。
+        learner_rationale = (
+            verdict.learner_feedback.strip() or None
+            if isinstance(verdict, LearnerVerdict)
+            else None
+        )
         confidence = result.agreement
         # **採点への指示と読める記述があれば、必ず人に回す**（#411）。注入は
         # 何度引いても同じように効くので、一致度（確信度）は高く出る ──
@@ -387,6 +500,7 @@ class RubricAiJudge:
                     # （2025 年度のコメント欄）し、教員が確認するとき
                     # 「何を見てその段階にしたのか」が 1 行で分かる。
                     rationale=rationale,
+                    learner_rationale=learner_rationale,
                 ),
             ),
             model_id=result.model_id,

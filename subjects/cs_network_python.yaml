@@ -46,6 +46,10 @@ ai_evaluators:
 evaluator_options:
   rubric_ai_judge:
     samples: 3
+    # 学習者向けの短い説明（です・ます調の 1〜2 文）を、教員向けの詳しい説明とは別に
+    # 書かせる（ADR 0035）。学習者の画面には短い方だけが出る。プロンプトの版が
+    # 5 から 5-learner に変わるので、既定は書かせない。コースの採点設定でも上書きできる。
+    # learner_feedback: true
   code_test_runner:
     language: python
 

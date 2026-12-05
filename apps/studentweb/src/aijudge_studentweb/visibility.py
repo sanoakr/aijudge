@@ -461,7 +461,10 @@ def build_result_view(
             CriterionView(
                 criterion=criterion,
                 level=level,
-                rationale=score.rationale,
+                # **学習者向けの説明があればそれだけを見せる**（ADR 0035）。教員向けの
+                # 詳しい説明は段階の上下の境目や評価基準に触れるので、学習者には出さない。
+                # 無ければ（他の評価器・この欄より前の採点）従来どおり。
+                rationale=score.learner_rationale or score.rationale,
                 evidence_lines=_evidence_lines(score),
                 pending=False,
                 adjusted=adjusted,

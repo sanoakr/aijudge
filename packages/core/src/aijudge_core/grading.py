@@ -142,7 +142,13 @@ class CriterionScore(BaseModel):
     confidence: float = Field(ge=0.0, le=1.0)
     conclusive: bool = False
     evidence: tuple[Evidence, ...] = ()
+    # 判定の説明。**教員が読む詳しいもの**（段階を調整するかを決める材料）。
     rationale: str = Field(min_length=1)
+    # 学習者に見せる短い説明（ADR 0035）。評価器が書いたときだけある。あれば学習者の
+    # 画面は `rationale` の代わりにこれを出し、`rationale` は学習者に見せない。
+    # **既定は None** ── 採点は JSON で保存しているので、この欄より前の採点も
+    # そのまま読める（None なら従来どおり `rationale` を見せる）。
+    learner_rationale: str | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
     def _check_conclusive(self) -> Self:

@@ -98,6 +98,10 @@
     <p class="ev">
       {% if row.score %}
         {{ row.score.rationale }}
+        {# 学習者向けの短い説明（ADR 0035）。学習者の画面には上の説明ではなくこちらが出る。 #}
+        {% if row.score.learner_rationale %}
+          <br><span class="desc">学生に表示する説明:</span> {{ row.score.learner_rationale }}
+        {% endif %}
         {% if row.score.evidence %}
           <br><span class="desc">
           根拠:
