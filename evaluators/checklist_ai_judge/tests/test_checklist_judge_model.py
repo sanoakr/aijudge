@@ -41,3 +41,21 @@ def test_the_named_weight_decides_the_model() -> None:
     assert call.model == "qwen3.6:35b-a3b"
     assert call.fallback_model == "qwen3.8:27b-mlx"
     assert call.num_ctx == 16384
+
+
+def test_a_named_host_answers_instead_of_the_shared_primary() -> None:
+    """重さが別のホストを名指していれば、そこを主系にする（`JudgeModel.base_url`）。"""
+    shared = ScriptedProvider([], name="primary")
+    host = ScriptedProvider([json.dumps(_found("目的"), ensure_ascii=False)], name="judge_host")
+    gateway = LlmGateway(shared, host_provider=lambda _url: host)
+    request = _request(cases=(_item_case("目的"),)).model_copy(
+        update={
+            "judge_model": JudgeModel(
+                model="qwen3.6:35b-a3b", base_url="http://llm.example.ac.jp:11434"
+            )
+        }
+    )
+    outcome = ChecklistAiJudge(gateway, model="gemma4:e4b", samples=1).evaluate(request)
+    assert shared.calls == []
+    assert host.calls[0].model == "qwen3.6:35b-a3b"
+    assert outcome.raw_output["provider"] == "judge_host"

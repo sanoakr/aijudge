@@ -46,6 +46,10 @@ ai_evaluators:
 evaluator_options:
   rubric_ai_judge:
     samples: 3
+    # 学習者向けの短い説明（です・ます調の 1〜2 文）を、教員向けの詳しい説明とは別に
+    # 書かせる（ADR 0035）。学習者の画面には短い方だけが出る。プロンプトの版が
+    # 5 から 5-learner に変わるので、既定は書かせない。コースの採点設定でも上書きできる。
+    # learner_feedback: true
   code_test_runner:
     language: python
 
@@ -88,12 +92,19 @@ timeout_seconds: 120
 #   fallback_model  従系（AIJUDGE_LLM_FALLBACK_BASE_URL）に落ちたときのモデル。省略で model と同じ
 #   timeout_seconds 1 回の呼び出しの上限。省略で上の timeout_seconds（重いモデルは長めに）
 #   num_ctx         文脈長。省略でサーバの既定（運用の各ノードは 32768）
+#   base_url        この重さだけ主系にする ollama のホスト。省略で AIJUDGE_LLM_BASE_URL。
+#                   そのホストが落ちたら、fallback_model があるときだけ共有の経路
+#                   （主系 → 従系）へ fallback_model で回る。無ければ回さず、観点は未採点で
+#                   人に回る。**学内のホストに限る**（P7）── localhost・プライベートアドレス・
+#                   AIJUDGE_LLM_LOCAL_DOMAINS に挙げたドメイン以外を書くと、ワーカーは
+#                   この科目を読み込まずに止める。
 # 見本では使っていない。運用機のプロファイルで、モデルを載せたノードに合わせて書く。
 # judge_models:
 #   large:
 #     model: qwen3.6:35b-a3b
 #     fallback_model: qwen3.8:27b-mlx
 #     timeout_seconds: 600
+#     base_url: http://llm.example.ac.jp:11434
 
 # 採点性能の測定（ADR 0007）。採点エンジンはこの値を読まない。
 #

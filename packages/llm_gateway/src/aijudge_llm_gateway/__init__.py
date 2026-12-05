@@ -11,6 +11,7 @@ import logging
 import os
 
 from .gateway import (
+    JUDGE_HOST_PROVIDER_NAME,
     LlmGateway,
     PromptTemplate,
     StructuredResult,
@@ -159,6 +160,7 @@ __all__ = [
     "ENV_VISION_BASE_URL",
     "ENV_VISION_FALLBACK_BASE_URL",
     "ENV_VISION_MODEL",
+    "JUDGE_HOST_PROVIDER_NAME",
     "CapabilityMismatch",
     "ChatMessage",
     "DataClass",

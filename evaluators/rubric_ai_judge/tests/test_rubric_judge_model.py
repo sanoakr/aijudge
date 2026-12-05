@@ -37,3 +37,22 @@ def test_the_named_weight_decides_the_model_and_is_recorded() -> None:
     assert calls[0].model == "qwen3.6:35b-a3b"
     # 実際に答えたモデルが記録に残る（P8）
     assert outcome.model_id == "qwen3.6:35b-a3b"
+
+
+def test_a_named_host_answers_instead_of_the_shared_primary() -> None:
+    """重さが別のホストを名指していれば、そこを主系にする（`JudgeModel.base_url`）。"""
+    shared = ScriptedProvider([], name="primary")
+    host = ScriptedProvider([_verdict_json(3)], name="judge_host")
+    gateway = LlmGateway(shared, host_provider=lambda _url: host)
+    request = _request(ArtifactKind.CODE, SUBMISSION).model_copy(
+        update={
+            "judge_model": JudgeModel(
+                model="qwen3.6:35b-a3b", base_url="http://llm.example.ac.jp:11434"
+            )
+        }
+    )
+    outcome = RubricAiJudge(gateway, model="gemma4:e4b", samples=1).evaluate(request)
+    assert shared.calls == []
+    assert host.calls[0].model == "qwen3.6:35b-a3b"
+    # 答えたのが名指したホストだと記録に残る（P8）
+    assert outcome.raw_output["provider"] == "judge_host"

@@ -58,6 +58,7 @@ from aijudge_grading import (
     project_observations,
     with_task_case_timeout,
 )
+from aijudge_llm_gateway import ENV_LOCAL_DOMAINS, is_local_url
 from aijudge_persistence import Database, ObservationFileStore
 from aijudge_submission import (
     ArtifactStore,
@@ -101,6 +102,23 @@ class HandOff(Exception):
     def __init__(self, lane: JobLane) -> None:
         super().__init__(lane.value)
         self.lane = lane
+
+
+def _require_local_judge_hosts(profile: SubjectProfile) -> None:
+    """重さが名指したホスト（`JudgeModel.base_url`）が学内であることを確かめる（P7）。
+
+    **プロファイルを読んだ時点で落とす。** ゲートウェイも送る前に断る
+    （`LlmGateway._route`）が、そこで断るとその重さの観点だけが採点のたびに
+    「評価器の失敗」になり、決定的評価は通るので気づきにくい。科目ごと止めて
+    人が直すまで直らない誤りとして扱う。規則は従系の URL と同じ（`is_local_url`）。
+    採点（S5）は S6 を import できないので、合成ルートのここで見る（ADR 0001）。
+    """
+    for name, judge_model in profile.judge_models.items():
+        if judge_model.base_url is not None and not is_local_url(judge_model.base_url):
+            raise ValueError(
+                f"judge_models.{name}.base_url {judge_model.base_url!r} is not a permitted "
+                f"local host (P7; set {ENV_LOCAL_DOMAINS})"
+            )
 
 
 class PermanentGradingError(Exception):
@@ -474,7 +492,9 @@ class GradingWorker:
             if not path.is_file():
                 raise PermanentGradingError(f"科目プロファイルがありません: {path}")
             try:
-                self._profiles[name] = load_profile(path, self._registry)
+                profile = load_profile(path, self._registry)
+                _require_local_judge_hosts(profile)
+                self._profiles[name] = profile
             except Exception as exc:
                 # 存在しない評価器名が書いてある等。人間が直すまで直らない。
                 raise PermanentGradingError(f"科目プロファイルが不正です: {exc}") from exc
