@@ -127,6 +127,13 @@
 
 </div>{# .left #}
 <div class="right">
+{% if superseded %}
+{# 確認後に返す回で、後に出し直された提出（ADR 0035）。評価しないので確定もさせない。 #}
+<div class="note warn">
+  <strong>この学習者は、この後に出し直しています。</strong>この問題セットは最後の提出だけを
+  評価するので、この提出は確定しません（学習者にも結果を返しません）。
+</div>
+{% endif %}
 {% if run.awaiting_human %}
 <div class="note warn">
   <strong>人が採点する観点があります。</strong>段階を選ばないと確定できません
@@ -383,12 +390,13 @@
        断る操作を見せない方がよい。経路の側でも拒む（`app.py`）ので、
        これは見た目の都合ではなく、二重の守りの手前側である。 #}
     <span class="spacer">
-      {% if not can_return_result %}この問題セットの結果を学習者に返せるのは担当教員だけです
+      {% if superseded %}後に出し直された提出です（最後の提出だけを評価します）
+      {% elif not can_return_result %}この問題セットの結果を学習者に返せるのは担当教員だけです
       {% elif review and not can_correct %}確定済みです（直せるのは担当教員だけです）
       {% elif review %}確定済みです。直すと、修正したことが学習者に示されます
       {% else %}確定すると学習者に根拠が表示されます{% endif %}
     </span>
-    <button type="submit" {{ 'disabled' if (review and not can_correct) or not can_return_result }}>
+    <button type="submit" {{ 'disabled' if superseded or (review and not can_correct) or not can_return_result }}>
       {{ '確定し直す' if review else '成績を確定' }}</button>
   </div>
 </form>

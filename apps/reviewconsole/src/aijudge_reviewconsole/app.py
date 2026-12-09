@@ -94,6 +94,11 @@ from aijudge_core.ids import (
     SubmissionId,
     TenantId,
 )
+from aijudge_course_admin.final_submission import (
+    EVERY_SUBMISSION,
+    EvaluatedSubmissions,
+    evaluated_submissions,
+)
 from aijudge_course_admin.finalization import pending_breakdown, pending_counts
 from aijudge_course_admin.rubric_text import rubric_justification
 from aijudge_grading import (
@@ -1467,7 +1472,12 @@ def create_app(console: Console, *, min_sample_size: int = 30) -> FastAPI:
         # 同じ段階を選び直して根拠を打つのは手間でしかない。教員はこの 1 件を
         # 実際に読んでいるので、`HumanReview` として記録してよい（ADR 0010 の
         # 区別は保たれる ── 一致度の標本は blind の側で、ここでは増えも減りもしない）。
-        agreed = _blind_agrees(fresh, parsed) and _may_return_result(console, me, fresh)
+        # 出し直す前の提出（ADR 0035）は一致しても確定しない ── 評価しない提出である。
+        agreed = (
+            _blind_agrees(fresh, parsed)
+            and _may_return_result(console, me, fresh)
+            and not _superseded(console, fresh)
+        )
         if agreed:
             _save_review(
                 console,
@@ -1584,8 +1594,10 @@ def create_app(console: Console, *, min_sample_size: int = 30) -> FastAPI:
         fresh = _load(console, me, SubmissionId(submission_id), request)
         # 訂正して AI と一致し、ほかに決めることが無ければ、blind の保存と同じく
         # その場で確認まで済ませる（ADR 0030）。
-        if _blind_agrees(fresh, fresh.mark.levels if fresh.mark else {}) and _may_return_result(
-            console, me, fresh
+        if (
+            _blind_agrees(fresh, fresh.mark.levels if fresh.mark else {})
+            and _may_return_result(console, me, fresh)
+            and not _superseded(console, fresh)
         ):
             _save_review(
                 console,
@@ -1714,6 +1726,8 @@ def create_app(console: Console, *, min_sample_size: int = 30) -> FastAPI:
                 "can_correct": _is_course_instructor(console, me, context.course.id),
                 # 確認後に返す回の確定は教員だけ（ADR 0033 §6）。経路の側でも断る。
                 "can_return_result": _may_return_result(console, me, context),
+                # 確認後に返す回で、後に出し直された提出か（ADR 0035）。確定させない。
+                "superseded": _superseded(console, context),
                 # エディタからの提出なら、その学習者の作業の記録へのリンク（ADR 0023）。
                 # **教員だけ**に出す（作業の記録は TA には開けない）。
                 "activity_href": _activity_href(console, me, context),
@@ -1816,6 +1830,13 @@ def create_app(console: Console, *, min_sample_size: int = 30) -> FastAPI:
             _require_course_instructor(console, me, context.course.id)
         # **確認後に返す回は 1 件目から教員だけ**（ADR 0033 §6）。保存がそのまま
         # 学習者への返却になるので、TA に分担させない。
+        # **出し直す前の提出は確定しない**（ADR 0035）。評価するのは最終の提出だけで、
+        # ここで確定すると学習者に 2 つの評価が並ぶ。
+        if _superseded(console, context):
+            raise HTTPException(
+                status_code=409,
+                detail="後に出し直された提出です。この問題セットは最後の提出だけを評価します。",
+            )
         if not _may_return_result(console, me, context):
             access.require_instructor(
                 console,
@@ -2390,6 +2411,7 @@ def _blind_rows(
 
         rows = []
         marked = 0
+        evaluated: dict[str, EvaluatedSubmissions] = {}
         # **上限を付けない。** 確定済みも含めるので件数はコースの提出数に近く、
         # 古い順の 200 件で切ると、それより新しい抽出済みの提出が一覧に出ない
         # （2026-10-01、prog2 で実際に起きた）。抽出は提出 ID の hash なので
@@ -2408,6 +2430,9 @@ def _blind_rows(
                 continue
             version = uow.tasks.get_version(submission.task_version_id)
             task = None if version is None else uow.tasks.get_task(version.task_id)
+            # 確認後に返す回の、出し直す前の提出は求めない（ADR 0035・帯と同じ）。
+            if not _evaluated(uow, task, evaluated).includes(submission.id):
+                continue
             rows.append(
                 {
                     "submission": submission,
@@ -2465,6 +2490,7 @@ def _attempt_no_of(console: Console, context) -> int:
 def _open_rows(console: Console, course: Course) -> tuple[dict, ...]:
     """確定していない提出（教員・TA の試行を除く）。確定処理の一覧と帯が同じものを読む。"""
     rows = []
+    evaluated: dict[str, EvaluatedSubmissions] = {}
     with console.database.unit_of_work() as uow:
         # 上限を付けない ── 未確定が 200 件を超えると、新しいものが確定処理の
         # 一覧から消える（blind の一覧と同じ理由・2026-10-01）。
@@ -2475,6 +2501,10 @@ def _open_rows(console: Console, course: Course) -> tuple[dict, ...]:
                 continue
             version = uow.tasks.get_version(submission.task_version_id)
             task = None if version is None else uow.tasks.get_task(version.task_id)
+            # 確認後に返す回は、学習者ごとの最終の提出だけを並べる（ADR 0035）。
+            # 出し直す前の提出は評価しないので、読むことも閉じることも求めない。
+            if not _evaluated(uow, task, evaluated).includes(submission.id):
+                continue
             request_row = uow.reviews.find_request_for_run(run.id)
             rows.append(
                 {
@@ -2510,6 +2540,18 @@ def _open_rows(console: Console, course: Course) -> tuple[dict, ...]:
             )
         _number_rows(uow, course.id, rows)
     return _in_task_order(rows)
+
+
+def _evaluated(
+    uow, task: Task | None, cache: dict[str, EvaluatedSubmissions]
+) -> EvaluatedSubmissions:
+    """課題ごとの評価する提出（ADR 0035）。一覧 1 回のあいだ課題ごとに 1 度だけ引く。"""
+    if task is None:
+        return EVERY_SUBMISSION
+    key = str(task.id)
+    if key not in cache:
+        cache[key] = evaluated_submissions(uow, task)
+    return cache[key]
 
 
 def _finalize_rows(
@@ -2692,6 +2734,15 @@ def _grader_role(console, me: Principal, course_id: CourseId) -> Role:
 def _is_course_instructor(console, me: Principal, course_id: CourseId) -> bool:
     """そのコースの教員か（#275）。**拒むのではなく、出し分けに使う。**"""
     return access.is_instructor(console, me, course_id)
+
+
+def _superseded(console, context: _Context) -> bool:
+    """確認後に返す回で、この提出の後に同じ学習者が出し直しているか（ADR 0035）。"""
+    task = context.task
+    if task is None or not task.results_after_review or context.submission.is_trial:
+        return False
+    with console.database.unit_of_work() as uow:
+        return not evaluated_submissions(uow, task).includes(context.submission.id)
 
 
 def _may_return_result(console, me: Principal, context: _Context) -> bool:

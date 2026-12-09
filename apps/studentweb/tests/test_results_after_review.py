@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 
 from test_failed_inputs import _run as _run_failing
 from test_failed_inputs import _version as _task_version
-from test_studentweb import World
+from test_studentweb import EXAMPLE_SOURCE, World
 from test_studentweb import world as world  # フィクスチャを借りる
 
 from aijudge_core import (
@@ -189,3 +189,71 @@ def test_the_instructor_review_returns_the_result(world: World) -> None:
 
     assert WAITING not in body
     assert 'class="score"' in body
+
+
+# -- 最終の提出だけを評価する（ADR 0035） ------------------------------------
+
+SUPERSEDED = "最後に出した提出だけ"
+
+
+def _graded_twice(world: World) -> tuple[SubmissionId, SubmissionId]:
+    """同じ学習者が 2 回出し、どちらも採点が届いた状態。（前の提出, 最終の提出）。"""
+    world.register("s2400001")
+    world.login("s2400001")
+    ids = []
+    for payload in (None, EXAMPLE_SOURCE.read_bytes() + b"\n/* v2 */\n"):
+        location = world.submit(payload).headers["location"]
+        ids.append(SubmissionId(location.split("?")[0].rstrip("/").rsplit("/", 1)[-1]))
+    world.worker.run_until_empty()
+    return ids[0], ids[1]
+
+
+def test_a_superseded_view_has_no_result_even_when_reviewed() -> None:
+    run = _run()
+
+    view = build_result_view(
+        run, _task_version(), _review(run), results_after_review=True, superseded=True
+    )
+
+    assert view.superseded
+    assert view.held_for_review
+    assert view.criteria == ()
+    assert view.score_ratio is None
+
+
+def test_superseded_means_nothing_without_the_setting() -> None:
+    view = build_result_view(_run(), _task_version(), None, superseded=True)
+
+    assert not view.superseded
+    assert view.score_ratio is not None
+
+
+def test_a_reviewed_earlier_submission_is_not_shown(world: World) -> None:
+    _hold(world)
+    first, second = _graded_twice(world)
+    for submission_id in (first, second):
+        with world.database.unit_of_work() as uow:
+            uow.reviews.save_review(_review(uow.runs.latest_for(submission_id)))
+            uow.commit()
+
+    earlier = world.client.get(f"/submissions/{first}").text
+    final = world.client.get(f"/submissions/{second}").text
+
+    assert SUPERSEDED in earlier
+    assert 'class="score"' not in earlier
+    assert SUPERSEDED not in final
+    assert 'class="score"' in final
+
+
+def test_the_task_page_adopts_the_final_submission(world: World) -> None:
+    _hold(world)
+    first, second = _graded_twice(world)
+    with world.database.unit_of_work() as uow:
+        uow.reviews.save_review(_review(uow.runs.latest_for(second)))
+        uow.commit()
+
+    body = world.client.get(f"/tasks/{world.task_version.id}").text
+
+    assert "評価の対象外（出し直し済み）" in body
+    assert "採用" in body
+    assert first != second

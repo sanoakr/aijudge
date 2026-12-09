@@ -26,6 +26,7 @@ from aijudge_core import (
     HumanReview,
     ReviewRequest,
     Submission,
+    final_submission_ids,
 )
 from aijudge_core.events import DomainEvent
 from aijudge_core.ids import (
@@ -153,6 +154,20 @@ class InMemorySubmissionRepository:
     def list_for_versions(self, version_ids: Sequence[TaskVersionId]) -> tuple[Submission, ...]:
         wanted = {str(version_id) for version_id in version_ids}
         return tuple(item for item in self._items.values() if str(item.task_version_id) in wanted)
+
+    def final_for_task(self, version_ids: Sequence[TaskVersionId]) -> frozenset[SubmissionId]:
+        wanted = {str(version_id) for version_id in version_ids}
+        return final_submission_ids(
+            (
+                item.id,
+                item.learner_id,
+                TaskId("same-task"),
+                item.submitted_at or item.created_at,
+                item.attempt,
+            )
+            for item in self._items.values()
+            if str(item.task_version_id) in wanted and not item.is_trial
+        )
 
     def scored_for_course(
         self,

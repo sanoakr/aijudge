@@ -82,7 +82,7 @@ from .knowledge import (
 )
 from .late_penalty import LatePenaltyStep
 from .network import CampusAccess, campus_access, parse_cidrs
-from .ordinals import attempt_ordinals
+from .ordinals import attempt_ordinals, final_submission_ids
 from .retention import (
     AUTOSAVE_RETENTION_MONTHS_AFTER_CLOSE,
     PURGED_MESSAGE,
@@ -284,6 +284,7 @@ __all__ = [
     "effective_max_score",
     "effective_points",
     "final_score",
+    "final_submission_ids",
     "format_term",
     "gate_skipped",
     "grace_minutes",

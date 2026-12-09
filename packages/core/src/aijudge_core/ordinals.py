@@ -17,7 +17,7 @@ from datetime import datetime
 
 from .ids import SubmissionId, TaskId, UserId
 
-__all__ = ["attempt_ordinals"]
+__all__ = ["attempt_ordinals", "final_submission_ids"]
 
 
 def attempt_ordinals(
@@ -38,3 +38,22 @@ def attempt_ordinals(
         for index, (_at, _attempt, key) in enumerate(sorted(members), start=1):
             numbers[SubmissionId(key)] = index
     return numbers
+
+
+def final_submission_ids(
+    rows: Iterable[tuple[SubmissionId, UserId, TaskId, datetime, int]],
+) -> frozenset[SubmissionId]:
+    """学習者・課題ごとの**最終の提出**（ADR 0035）。並べ方は `attempt_ordinals` と同じ。
+
+    確認後に返す回（`Task.results_after_review`）では、評価するのはこの提出だけで
+    ある。呼ぶ側は、その学習者のその課題の提出を**全部**渡すこと（一部だけだと、
+    渡した中での最後が最終に見える）。動作確認の提出（`is_trial`）は渡さない。
+    """
+    latest: dict[tuple[str, str], tuple[datetime, int, str]] = {}
+    for submission_id, learner_id, task_id, submitted_at, attempt in rows:
+        key = (str(learner_id), str(task_id))
+        candidate = (submitted_at, attempt, str(submission_id))
+        current = latest.get(key)
+        if current is None or candidate > current:
+            latest[key] = candidate
+    return frozenset(SubmissionId(member[2]) for member in latest.values())

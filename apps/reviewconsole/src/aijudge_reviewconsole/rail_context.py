@@ -32,6 +32,8 @@ from fastapi import Request
 import aijudge_webapp as webapp
 from aijudge_core import Role, Routing
 from aijudge_core.ids import CourseId
+from aijudge_course_admin.final_submission import evaluated_submissions
+from aijudge_course_admin.finalization import rows_to_close
 from aijudge_identity import INSTRUCTOR_ROLES
 
 from .rail import Rail, RailGroup, RailItem, course_rail, tenant_rail
@@ -221,7 +223,13 @@ def course_attention(
     # AI が何も判定しない課題の提出は数えない（`Console.judged_by_ai`）。
     # `judged_by_ai` が無ければ絞らない（`(コース, 課題版 ID, uow)` を受ける）。
     candidates = uow.reviews.blind_candidates_for_course(course.id) if blind_rate > 0 else ()
-    manual, waiting = _split_unfinalized(course, tasks, counts)
+    # 確認後に返す回は、学習者ごとの最終の提出だけを数える（ADR 0035）。SQL の内訳は
+    # 出し直す前の提出も数えているので、この回だけ確定処理と同じ行（`rows_to_close`）で
+    # 数え直す。こうした回はコースに数個なので、引く回数は増えても少ない。
+    held = [task for task in tasks.values() if task.results_after_review]
+    held_open = {str(task.id): len(rows_to_close(uow, task)) for task in held}
+    superseded = _superseded_blind(uow, held)
+    manual, waiting = _split_unfinalized(course, tasks, counts, held_open)
     return CourseAttention(
         contested=counts.contested,
         manual=manual,
@@ -230,27 +238,55 @@ def course_attention(
             1
             for submission_id, version_id in candidates
             if is_blind_sample(submission_id, blind_rate)
+            and not superseded(submission_id, version_id)
             and (judged_by_ai is None or judged_by_ai(course, version_id, uow))
         ),
     )
 
 
-def _split_unfinalized(course, tasks: dict, counts) -> tuple[int, int]:
+def _superseded_blind(uow, held: list) -> Callable[[str, str], bool]:
+    """blind 採点の候補 `(提出 ID, 課題版 ID)` が、出し直す前の提出か（ADR 0035）。
+
+    確認後に返す回では最終の提出だけを評価するので、それより前の提出に blind 採点を
+    付けても使い道が無い。手動確定と同じく候補から外す。
+    """
+    versions: dict[str, Any] = {}
+    for task in held:
+        evaluated = evaluated_submissions(uow, task)
+        for version in uow.tasks.list_versions(task.id):
+            versions[str(version.id)] = evaluated
+
+    def check(submission_id: str, version_id: str) -> bool:
+        evaluated = versions.get(str(version_id))
+        return evaluated is not None and not evaluated.includes(submission_id)
+
+    return check
+
+
+def _split_unfinalized(
+    course, tasks: dict, counts, held_open: dict[str, int] | None = None
+) -> tuple[int, int]:
     """未確定を「手動確定を推奨」と「自動確定を待っている」に分ける（2026-09-25）。
 
     手動確定の画面に並ぶのは、レビュー方針が人の目を求めた採点
     （`Routing.REVIEW_REQUIRED`）と確認後に返す回（ADR 0033）。前者は猶予が
     明ければ自動で閉じる（ADR 0034）が、人が読むことを勧めるものとして数える。
-    規則は手動確定の画面（`app._needs_manual_finalization`）と同じ。内訳が
+    規則は手動確定の画面（`app._needs_manual_finalization`）と同じ。
+
+    `held_open` は確認後に返す回の、数え直した件数（課題 ID → 件数・ADR 0035）。
+    渡されたら、その回は SQL の内訳を使わずこちらを手動に数える。内訳が
     無い（古い実装）ときは全部を手動として数える ── 待ちを手動と言う方が、
     手動を待ちと言うより安全である。
     """
     del course  # 猶予は必ずある（既定 24 時間）ので、コースの設定では分かれない。
     if not counts.unfinalized_by_task:
         return counts.unfinalized, 0
-    manual = 0
+    recounted = held_open or {}
+    manual = sum(recounted.values())
     waiting = 0
     for task_id, routing, number in counts.unfinalized_by_task:
+        if task_id in recounted:
+            continue
         task = tasks.get(task_id)
         held = task is not None and task.results_after_review
         if held or routing == Routing.REVIEW_REQUIRED.value:

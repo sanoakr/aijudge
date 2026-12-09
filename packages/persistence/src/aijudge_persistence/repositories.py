@@ -43,6 +43,7 @@ from aijudge_core import (
     Task,
     TaskVersion,
     final_score,
+    final_submission_ids,
     score_withheld,
 )
 from aijudge_core.events import EVENT_TYPES, DomainEvent
@@ -287,6 +288,24 @@ class SqlSubmissionRepository:
         return tuple(
             Submission.model_validate(row.document)
             for row in self._session.execute(statement).scalars()
+        )
+
+    def final_for_task(self, version_ids: Sequence[TaskVersionId]) -> frozenset[SubmissionId]:
+        """学習者ごとの最終の提出（Protocol の docstring）。**文書は読まない。**"""
+        if not version_ids:
+            return frozenset()
+        statement = select(
+            SubmissionRow.id,
+            SubmissionRow.learner_id,
+            func.coalesce(SubmissionRow.submitted_at, SubmissionRow.created_at),
+            SubmissionRow.attempt,
+        ).where(
+            SubmissionRow.task_version_id.in_([str(v) for v in version_ids]),
+            SubmissionRow.is_trial.is_(False),
+        )
+        return final_submission_ids(
+            (SubmissionId(row[0]), UserId(row[1]), TaskId("same-task"), row[2], row[3])
+            for row in self._session.execute(statement)
         )
 
     def scored_for_course(

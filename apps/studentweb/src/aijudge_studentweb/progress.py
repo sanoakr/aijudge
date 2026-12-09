@@ -17,6 +17,7 @@
 最高とは限らない（試しに壊してみた提出が最後になることがある）。同点なら
 新しい方を採用として示す ── 点が同じなので値は変わらず、学習者にとっては
 「いま出しているもの」が採られている方が読みやすい。
+例外は確認後に返す回（レポート）で、最終の提出を採る（ADR 0035）。
 
 **提出は課題ごとに数え、版をまたぐ**（2026-09-24）。課題を訂正すると版が上がり
 （`course apply --revise`・P8）、前の版への提出はその版を指したまま残る。
@@ -41,6 +42,7 @@ from aijudge_core import (
     Task,
     TaskVersion,
     attempt_ordinals,
+    final_submission_ids,
     grace_minutes,
     max_scores_by_version,
 )
@@ -100,6 +102,9 @@ class AttemptSummary:
         view = self.view
         if view is None:
             return "採点中"
+        if view.superseded:
+            # 出し直す前の提出（ADR 0035）。待っても結果は返らないので「待ち」と書かない。
+            return "評価の対象外（出し直し済み）"
         if view.held_for_review:
             # 採点中と書かない。機械は終わっていて、待っている相手は教員である。
             return "教員の確認待ち"
@@ -253,6 +258,22 @@ def load_progress(
     runs = uow.runs.latest_for_many([submission.id for submission in submissions])
     decisions = uow.reviews.decisions_for_runs([run.id for run in runs.values()])
 
+    # 学習者・課題ごとの最終の提出（ADR 0035）。確認後に返す回では、それより前の
+    # 提出の結果を返さない。版をまたいで数えるので、課題で束ねる。
+    version_task = {version.id: version.task_id for version in history}
+    version_task.update({version.id: task.id for task, version in rows})
+    finals = final_submission_ids(
+        (
+            s.id,
+            s.learner_id,
+            version_task[s.task_version_id],
+            s.submitted_at or s.created_at,
+            s.attempt,
+        )
+        for s in submissions
+        if s.task_version_id in version_task
+    )
+
     by_version: dict[TaskVersionId, list[AttemptSummary]] = {}
     moment = now or datetime.now(UTC)
     for submission in submissions:
@@ -280,6 +301,7 @@ def load_progress(
                 ),
                 now=moment,
                 results_after_review=task.results_after_review,
+                superseded=submission.id not in finals,
             )
         )
         by_version.setdefault(shown.id, []).append(
@@ -296,11 +318,14 @@ def load_progress(
     # **提出の無い課題も返す**（配点を課題一覧に出すため）。数は 0 のまま。
     return {
         version.id: TaskProgress(
-            attempts=_mark_adopted(_numbered(by_version.get(version.id, []))),
+            attempts=_mark_adopted(
+                _numbered(by_version.get(version.id, [])),
+                final_only=task.results_after_review,
+            ),
             max_points=max_points.get(version.id, version.max_score),
             pointed=version.task_id in pointed,
         )
-        for _task, version in rows
+        for task, version in rows
     }
 
 
@@ -327,7 +352,9 @@ def _numbered(attempts: list[AttemptSummary]) -> list[AttemptSummary]:
     return [replace(attempt, number=numbers[attempt.submission.id]) for attempt in ordered]
 
 
-def _mark_adopted(attempts: list[AttemptSummary]) -> tuple[AttemptSummary, ...]:
+def _mark_adopted(
+    attempts: list[AttemptSummary], *, final_only: bool = False
+) -> tuple[AttemptSummary, ...]:
     """最高得点の提出に印を付ける。同点なら後の提出を採る（モジュール冒頭）。
 
     **点数で比べる**（割合 × その版の配点・2026-09-25）。教員側の `adopted_ids` と
@@ -336,7 +363,14 @@ def _mark_adopted(attempts: list[AttemptSummary]) -> tuple[AttemptSummary, ...]:
     `attempts` は古い順。点の出ていない提出（採点中・保留）は候補にしない ──
     保留中の提出を採用として示すと、そこに点が付いていないことが
     「0 点が採用された」に見える。
+
+    **確認後に返す回は最終の提出を採る**（`final_only`・ADR 0035）。教員側の
+    `adopted_ids` と同じ規則で、最終の提出に点がまだ無ければ採用は無い。
     """
+    if final_only:
+        if not attempts or attempts[-1].points is None:
+            return tuple(attempts)
+        return (*attempts[:-1], replace(attempts[-1], adopted=True))
     best = -1.0
     chosen: int | None = None
     for index, attempt in enumerate(attempts):

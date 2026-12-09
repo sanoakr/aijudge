@@ -42,8 +42,9 @@ from aijudge_core import (
 )
 from aijudge_core.ids import CourseId, FinalizationId, TaskId, TenantId, UserId
 from aijudge_course_admin.errors import AdminError
+from aijudge_course_admin.final_submission import evaluated_submissions
 from aijudge_submission import JobQueue, ReviewStore
-from aijudge_unit_of_work import Store, UnitOfWork
+from aijudge_unit_of_work import Store, StoreUnitOfWork, UnitOfWork
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +123,22 @@ def _gradable_rows(rows: Iterable[_Row]) -> tuple[_Row, ...]:
     return tuple(row for row in rows if not row[0].is_trial)
 
 
+def rows_to_close(uow: StoreUnitOfWork, task: Task) -> tuple[_Row, ...]:
+    """この課題で閉じる対象の未確定。成績になる提出（`_gradable_rows`）のうち、
+    評価するものだけ。
+
+    **確認後に返す回は、学習者ごとの最終の提出だけ**（ADR 0035）。出し直す前の
+    提出は評価しないので、確定もせず、未確定にも数えない ── 数えると、教員が
+    読む必要の無いものが「自動確定されない」として残り続ける。
+    """
+    evaluated = evaluated_submissions(uow, task)
+    return tuple(
+        row
+        for row in _gradable_rows(uow.reviews.unfinalized_for_task(task.id))
+        if evaluated.includes(row[0].id)
+    )
+
+
 def _tenant_of(uow: UnitOfWork, task: Task) -> TenantId:
     """課題の属するテナント。
 
@@ -157,6 +174,7 @@ def finalize_task(
         outcome = _apply(
             uow.reviews,
             task,
+            rows_to_close(uow, task),
             jobs=uow.jobs,
             audit=uow.audit,
             tenant_id=_tenant_of(uow, task),
@@ -225,6 +243,7 @@ def _sweep_course(
                 _apply(
                     uow.reviews,
                     task,
+                    rows_to_close(uow, task),
                     jobs=uow.jobs,
                     audit=uow.audit,
                     tenant_id=course.tenant_id,
@@ -264,6 +283,7 @@ def finalize_tasks(
                 _apply(
                     uow.reviews,
                     task,
+                    rows_to_close(uow, task),
                     jobs=uow.jobs,
                     audit=uow.audit,
                     tenant_id=_tenant_of(uow, task),
@@ -286,8 +306,7 @@ def pending_counts(database: Store, course_id: CourseId) -> dict[TaskId, int]:
     counts: dict[TaskId, int] = {}
     with database.unit_of_work() as uow:
         for task in uow.tasks.list_for_course(course_id):
-            rows = _gradable_rows(uow.reviews.unfinalized_for_task(task.id))
-            counts[task.id] = len(rows)
+            counts[task.id] = len(rows_to_close(uow, task))
     return counts
 
 
@@ -341,7 +360,7 @@ def pending_breakdown(database: Store, course_id: CourseId) -> PendingBreakdown:
         course_grace = None if course is None else course.auto_finalize_after_minutes
         for task in uow.tasks.list_for_course(course_id):
             grace = grace_minutes(task.auto_finalize_after_minutes, course_grace)
-            rows = _gradable_rows(uow.reviews.unfinalized_for_task(task.id))
+            rows = rows_to_close(uow, task)
             total[task.id] = len(rows)
             stalled[task.id] = sum(
                 1
@@ -354,6 +373,7 @@ def pending_breakdown(database: Store, course_id: CourseId) -> PendingBreakdown:
 def _apply(
     reviews: ReviewStore,
     task: Task,
+    rows: tuple[_Row, ...],
     *,
     jobs: JobQueue,
     audit: AuditLog,
@@ -383,7 +403,7 @@ def _apply(
         else AuditRecorder.for_user(audit, tenant_id=tenant_id, user_id=actor_id, clock=lambda: at)
     )
 
-    for _submission, run, request in _gradable_rows(reviews.unfinalized_for_task(task.id)):
+    for _submission, run, request in rows:
         if blocks_finalization(request):
             contested += 1
             continue
@@ -476,5 +496,6 @@ __all__ = [
     "finalize_task",
     "pending_breakdown",
     "pending_counts",
+    "rows_to_close",
     "sweep_deadlines",
 ]
