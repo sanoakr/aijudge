@@ -17,7 +17,7 @@ p2 はどのくらい通っているか」を見たいことは常にあり、�
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
@@ -629,7 +629,11 @@ def load_rows(
     filters = filters or Filters()
     if scored is None:
         scored = load_scored(uow, course, filters)
-    adopted = adopted_ids(scored, version_max_scores(uow, scored))
+    adopted = adopted_ids(
+        scored,
+        version_max_scores(uow, scored),
+        final_only=final_only_tasks(uow, course.id),
+    )
     task_ids = _task_ids(uow, course, filters)
     learner_ids = _learner_ids(uow, course, filters)
 
@@ -859,7 +863,10 @@ def version_max_scores(uow: object, rows: tuple[ScoredRow, ...]) -> dict[TaskVer
 
 
 def adopted_ids(
-    rows: tuple[ScoredRow, ...], max_scores: Mapping[TaskVersionId, float] | None = None
+    rows: tuple[ScoredRow, ...],
+    max_scores: Mapping[TaskVersionId, float] | None = None,
+    *,
+    final_only: Collection[str] = (),
 ) -> set[SubmissionId]:
     """学習者・課題ごとに、成績に採用される提出（#256）。
 
@@ -878,6 +885,11 @@ def adopted_ids(
     ので、そこから採用を決めると「この頁の中でいちばん高い提出」になる
     （#255）。採用はコース全体で決まる事実である。
 
+    **確認後に返す回は最終の提出を採る**（ADR 0035）。`final_only` はその課題の ID
+    （`final_only_tasks`）。レポートは最後に出したものを評価するので、点の高さでは
+    選ばない。最終の提出に点がまだ無ければ（採点中・保留）採用は無い ── 出し直す前の
+    提出の点で埋めると、教員が読んでいない点が成績に出る。
+
     **点数で比べる**（2026-09-25）。配点（`max_score`）は版に付くので、版をまたぐと
     割合と点数の大小が食い違う（50 点満点の 100% と 40 点満点の 100%）。`max_scores`
     は版 → 配点（`aijudge_core.max_scores_by_version`）。無い版は割合のまま比べる。
@@ -888,17 +900,37 @@ def adopted_ids(
         weight = scale.get(row.task_version_id, 1.0) if row.task_version_id else 1.0
         return ((row.final_ratio or 0.0) * weight, row.submitted_at, row.attempt)
 
+    held = {str(task_id) for task_id in final_only}
+    latest: dict[tuple[str, str], ScoredRow] = {}
     best: dict[tuple[str, str], ScoredRow] = {}
     for row in rows:
+        key = (str(row.learner_id), str(row.task_id))
+        if key[1] in held:
+            current = latest.get(key)
+            if current is None or _order(row) > _order(current):
+                latest[key] = row
+            continue
         if row.final_ratio is None:
             # 点の無い提出（採点中・保留）は候補にしない ── 保留を採用として
             # 示すと、点が付いていないことが「0 点が採用された」に見える。
             continue
-        key = (str(row.learner_id), str(row.task_id))
         current = best.get(key)
         if current is None or rank(row) > rank(current):
             best[key] = row
-    return {row.submission_id for row in best.values()}
+    adopted = {row.submission_id for row in best.values()}
+    adopted |= {row.submission_id for row in latest.values() if row.final_ratio is not None}
+    return adopted
+
+
+def _order(row: ScoredRow) -> tuple[datetime, int, str]:
+    """提出の前後（`aijudge_core.attempt_ordinals` と同じ並べ方）。"""
+    return (row.submitted_at, row.attempt, str(row.submission_id))
+
+
+def final_only_tasks(uow: object, course_id: object) -> frozenset[str]:
+    """採用に最終の提出を採る課題（確認後に返す回・ADR 0035）の ID。"""
+    tasks = uow.tasks.list_for_course(course_id)  # type: ignore[attr-defined]
+    return frozenset(str(task.id) for task in tasks if task.results_after_review)
 
 
 def _apply_adopted(rows: list[Row], adopted: set[SubmissionId]) -> list[Row]:
@@ -951,6 +983,7 @@ __all__ = [
     "adopted_ids",
     "distribution_for",
     "distribution_of",
+    "final_only_tasks",
     "load_rows",
     "load_scored",
     "newest_first",

@@ -52,7 +52,7 @@ from aijudge_ide import (
 from aijudge_ide.flags import Flag, flag_events, shared_paste_flags, submission_mismatches
 
 from .audit_context import recorder_for
-from .submissions import adopted_ids, version_max_scores
+from .submissions import adopted_ids, final_only_tasks, version_max_scores
 from .urls import root_prefix
 
 logger = logging.getLogger(__name__)
@@ -261,7 +261,11 @@ def _submissions(
         rows = uow.submissions.scored_for_course(
             course.id, learner_ids=learner_ids, task_ids=task_ids
         )
-        adopted = adopted_ids(rows, version_max_scores(uow, rows))
+        adopted = adopted_ids(
+            rows,
+            version_max_scores(uow, rows),
+            final_only=final_only_tasks(uow, course.id),
+        )
         numbers = attempt_ordinals(
             (row.submission_id, row.learner_id, row.task_id, row.submitted_at, row.attempt)
             for row in rows

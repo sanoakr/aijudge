@@ -266,6 +266,14 @@ class SubmissionRepository(Protocol):
         """
         ...
 
+    def final_for_task(self, version_ids: Sequence[TaskVersionId]) -> frozenset[SubmissionId]:
+        """1 つの課題の版たちへの提出のうち、学習者ごとの**最終の提出**（ADR 0035）。
+
+        `version_ids` は**同じ課題の版を全部**渡す（版をまたいで数える）。動作確認の
+        提出（`is_trial`）は数えない。規則は `aijudge_core.final_submission_ids`。
+        """
+        ...
+
     def scored_for_course(
         self,
         course_id: CourseId,

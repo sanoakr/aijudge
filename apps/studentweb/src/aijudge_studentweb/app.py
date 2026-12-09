@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from functools import partial
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, Response, UploadFile
@@ -57,6 +57,7 @@ from aijudge_core import (
     campus_access,
     content_disposition,
     content_type_for,
+    final_submission_ids,
     grace_minutes,
     kind_for,
     may_see,
@@ -2272,6 +2273,10 @@ def _submission_view(
         # 書くことも自動更新の要否も変わる。
         held = bool(uow.jobs.waiting_count([submission_id], now()))
         awaiting_ai = uow.jobs.awaiting(submission_id, GradingPhase.AI)
+        # 確認後に返す回で、この後に出し直しているか（ADR 0035）。ほかの回では引かない。
+        superseded = task.results_after_review and target.id not in _final_submissions(
+            uow, target, task, course.tenant_id
+        )
 
     view = (
         None
@@ -2295,6 +2300,7 @@ def _submission_view(
             failed_inputs=task.failed_inputs,
             deadline=task.accepts_until or task.due_at,
             results_after_review=task.results_after_review,
+            superseded=superseded,
             review_requests_until=task.review_requests_until,
         )
     )
@@ -2414,6 +2420,21 @@ def build_context(
         if attempt_no is not None
         else (submission.attempt if submission is not None else None),
     }
+
+
+def _final_submissions(
+    uow: Any, submission: Submission, task: Task, tenant_id: TenantId
+) -> frozenset[SubmissionId]:
+    """この学習者のこの課題への提出のうち、最終の提出（版をまたぐ・ADR 0035）。"""
+    version_ids = {version.id for version in uow.tasks.list_versions(task.id)}
+    mine = [
+        s
+        for s in uow.submissions.list_for_learner(tenant_id, submission.learner_id)
+        if s.task_version_id in version_ids
+    ]
+    return final_submission_ids(
+        (s.id, s.learner_id, task.id, s.submitted_at or s.created_at, s.attempt) for s in mine
+    )
 
 
 def attempt_number(

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from aijudge_core import attempt_ordinals
+from aijudge_core import attempt_ordinals, final_submission_ids
 from aijudge_core.ids import SubmissionId, TaskId, UserId
 
 T0 = datetime(2026, 9, 18, tzinfo=UTC)
@@ -35,3 +35,19 @@ def test_learners_and_tasks_are_counted_apart() -> None:
         (_sid(4), A, TASK, T0 + timedelta(hours=3), 2),
     ]
     assert attempt_ordinals(rows) == {_sid(1): 1, _sid(2): 1, _sid(3): 1, _sid(4): 2}
+
+
+def test_the_final_submission_is_the_last_per_learner_and_task() -> None:
+    """最終の提出は、学習者・課題ごとに最後のもの（ADR 0035）。版をまたぐ。"""
+    rows = [
+        (_sid(1), A, TASK, T0, 1),
+        (_sid(2), A, TASK, T0 + timedelta(days=5), 1),
+        (_sid(3), B, TASK, T0 + timedelta(hours=1), 1),
+        (_sid(4), A, OTHER, T0 + timedelta(hours=2), 1),
+    ]
+    assert final_submission_ids(rows) == {_sid(2), _sid(3), _sid(4)}
+
+
+def test_the_final_submission_breaks_a_time_tie_by_attempt() -> None:
+    rows = [(_sid(2), A, TASK, T0, 2), (_sid(1), A, TASK, T0, 1)]
+    assert final_submission_ids(rows) == {_sid(2)}
