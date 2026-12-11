@@ -78,11 +78,14 @@ from aijudge_core import (
     content_type_for,
     corrected_mark,
     effective_aggregation,
+    effective_max_score,
+    final_score,
     grace_minutes,
     may_see,
     new_id,
     offered_years,
     reviewed_gate,
+    score_withheld,
     settles_at,
 )
 from aijudge_core.ids import (
@@ -100,7 +103,14 @@ from aijudge_course_admin.final_submission import (
     evaluated_submissions,
 )
 from aijudge_course_admin.finalization import pending_breakdown, pending_counts
-from aijudge_course_admin.rubric_text import rubric_justification
+from aijudge_course_admin.rubric_text import (
+    LEAD as JUSTIFICATION_LEAD,
+)
+from aijudge_course_admin.rubric_text import (
+    criterion_block,
+    machine_notes,
+    rubric_justification,
+)
 from aijudge_grading import (
     EvaluatorRegistry,
     effective_profile,
@@ -1487,7 +1497,7 @@ def create_app(console: Console, *, min_sample_size: int = 30) -> FastAPI:
                 adjusted={},
                 machine=dict(parsed),
                 waived=False,
-                text=rubric_justification(fresh.task_version.criteria, parsed, agreed=True),
+                text=_justification(console, fresh, parsed, agreed=True),
                 via="blind_agreement",
             )
             fresh = _load(console, me, SubmissionId(submission_id), request)
@@ -1607,9 +1617,7 @@ def create_app(console: Console, *, min_sample_size: int = 30) -> FastAPI:
                 adjusted={},
                 machine=dict(fresh.mark.levels),
                 waived=False,
-                text=rubric_justification(
-                    fresh.task_version.criteria, fresh.mark.levels, agreed=True
-                ),
+                text=_justification(console, fresh, fresh.mark.levels, agreed=True),
                 via="blind_correction_agreement",
             )
             fresh = _load(console, me, SubmissionId(submission_id), request)
@@ -1728,6 +1736,9 @@ def create_app(console: Console, *, min_sample_size: int = 30) -> FastAPI:
                 "can_return_result": _may_return_result(console, me, context),
                 # 確認後に返す回で、後に出し直された提出か（ADR 0035）。確定させない。
                 "superseded": _superseded(console, context),
+                # AI の採点・確定済みの成績・配点（2026-12-11）。段階を選び直したときの
+                # 合計は画面の側で計算し直す（同じ規則を `reveal.html` が持つ）。
+                "totals": _score_totals(console, context),
                 # エディタからの提出なら、その学習者の作業の記録へのリンク（ADR 0023）。
                 # **教員だけ**に出す（作業の記録は TA には開けない）。
                 "activity_href": _activity_href(console, me, context),
@@ -1755,9 +1766,11 @@ def create_app(console: Console, *, min_sample_size: int = 30) -> FastAPI:
                 # 根拠の欄に最初から入れる文（2026-10-01）。**最初に選ばれている段階**
                 # （blind があればそれ、無ければ AI）の記述を並べる。段階を選び直すと
                 # 画面の側で入れ替える（教員が書き足したあとは触らない）。
-                "default_comment": rubric_justification(
-                    context.task_version.criteria, _preselected_levels(context)
-                ),
+                "default_comment": _justification(console, context, _preselected_levels(context)),
+                # 段階を選び直したときに画面が組み直す塊（2026-12-11）。観点 → 段階 → 文。
+                # 文はサーバで作る ── 書式を画面と 2 か所に書くと食い違う。
+                "rubric_blocks": _rubric_blocks(console, context),
+                "justification_lead": JUSTIFICATION_LEAD,
                 # 入出力セットとの突き合わせ。段階を決める人が、**何が違ったのか**を
                 # この画面で見られるように（根拠の文だけでは「書式だけ違う」と
                 # 「まるで違う」が同じに見える）。
@@ -2743,6 +2756,89 @@ def _superseded(console, context: _Context) -> bool:
         return False
     with console.database.unit_of_work() as uow:
         return not evaluated_submissions(uow, task).includes(context.submission.id)
+
+
+def _max_score(console, version: TaskVersion) -> float | None:
+    """この版の提出を数える配点。**どの版にも配点が書かれていなければ None。**
+
+    配点を書いていない課題の `max_score` は既定の 100 で、点として使われたことが
+    無い（`TaskVersion.points_declared`）。それを点として見せると、割合を点と
+    読み違える。
+    """
+    with console.database.unit_of_work() as uow:
+        history = uow.tasks.list_versions(version.task_id)
+    if not (version.points_declared or any(v.points_declared for v in history)):
+        return None
+    return effective_max_score(version, history)
+
+
+def _machine_levels(run: GradingRun) -> dict:
+    """観点 → (機械の段階, 学習者向けの説明)。根拠の文に所見を添えるために使う。"""
+    return {
+        score.criterion_id: (score.level, score.learner_rationale) for score in run.criterion_scores
+    }
+
+
+def _justification(console, context: _Context, levels: dict, *, agreed: bool = False) -> str:
+    """確定の根拠の文（2026-12-11）。段階が機械と同じ観点には、機械の学習者向けの
+    説明を添える。配点のある課題では観点ごとの得点を点数で書く（`rubric_text`）。"""
+    return rubric_justification(
+        context.task_version.criteria,
+        levels,
+        agreed=agreed,
+        notes=machine_notes(_machine_levels(context.run), levels),
+        max_score=_max_score(console, context.task_version),
+    )
+
+
+def _rubric_blocks(console, context: _Context) -> dict:
+    """観点 → 段階 → 根拠の塊。確定の画面で段階を選び直したときに使う。
+
+    **所見は機械と同じ段階にだけ付く**（`machine_notes` と同じ規則）── 教員が段階を
+    変えた観点に、退けた判定の説明を残さない。
+    """
+    machine = _machine_levels(context.run)
+    max_score = _max_score(console, context.task_version)
+    blocks: dict = {}
+    for criterion in context.task_version.criteria:
+        level_ai, note = machine.get(criterion.id, (None, None))
+        blocks[criterion.id] = {
+            level.level: criterion_block(
+                criterion,
+                level,
+                note=note if level.level == level_ai else None,
+                max_score=max_score,
+            )
+            for level in criterion.levels
+        }
+    return blocks
+
+
+def _score_totals(console, context: _Context) -> dict[str, Any]:
+    """確認画面に出す合計点。AI の採点と、確定済みならその成績（2026-12-11）。
+
+    **点は `final_score` から作る**（評価 → 教員の修正 → 遅延の減点）。画面で
+    別に足し合わせると、学習者の画面や一覧と食い違う。以前この画面は
+    `run.score_ratio`（減点前の AI の評価）を割合で 1 つ出すだけで、教員が段階を
+    直したあとの点も、配点に直した点も分からなかった。
+
+    配点は版の履歴から決まる（`effective_max_score`）。どの版にも配点が
+    書かれていない課題は点数に直さず、割合だけを出す（既定の 100 を点と
+    して見せない）。
+    """
+    run = context.run
+    version = context.task_version
+    ai = final_score(run, version, None)
+    confirmed = None if context.review is None else final_score(run, version, context.review)
+    return {
+        "max_score": _max_score(console, version),
+        "ai": ai,
+        # 人が採点する観点・採点できなかった観点が残っていれば、AI の合計は暫定。
+        "ai_provisional": score_withheld(run, None),
+        "confirmed": confirmed,
+        "confirmed_withheld": context.review is not None and score_withheld(run, context.review),
+        "penalty_ratio": 0.0 if run.penalty is None else run.penalty.ratio,
+    }
 
 
 def _may_return_result(console, me: Principal, context: _Context) -> bool:
