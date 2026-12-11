@@ -2273,7 +2273,7 @@ def _submission_view(
         # 書くことも自動更新の要否も変わる。
         held = bool(uow.jobs.waiting_count([submission_id], now()))
         awaiting_ai = uow.jobs.awaiting(submission_id, GradingPhase.AI)
-        # 確認後に返す回で、この後に出し直しているか（ADR 0035）。ほかの回では引かない。
+        # 確認後に返す回で、この後に出し直しているか（ADR 0036）。ほかの回では引かない。
         superseded = task.results_after_review and target.id not in _final_submissions(
             uow, target, task, course.tenant_id
         )
@@ -2425,7 +2425,7 @@ def build_context(
 def _final_submissions(
     uow: Any, submission: Submission, task: Task, tenant_id: TenantId
 ) -> frozenset[SubmissionId]:
-    """この学習者のこの課題への提出のうち、最終の提出（版をまたぐ・ADR 0035）。"""
+    """この学習者のこの課題への提出のうち、最終の提出（版をまたぐ・ADR 0036）。"""
     version_ids = {version.id for version in uow.tasks.list_versions(task.id)}
     mine = [
         s

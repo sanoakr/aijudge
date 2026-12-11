@@ -17,7 +17,7 @@
 最高とは限らない（試しに壊してみた提出が最後になることがある）。同点なら
 新しい方を採用として示す ── 点が同じなので値は変わらず、学習者にとっては
 「いま出しているもの」が採られている方が読みやすい。
-例外は確認後に返す回（レポート）で、最終の提出を採る（ADR 0035）。
+例外は確認後に返す回（レポート）で、最終の提出を採る（ADR 0036）。
 
 **提出は課題ごとに数え、版をまたぐ**（2026-09-24）。課題を訂正すると版が上がり
 （`course apply --revise`・P8）、前の版への提出はその版を指したまま残る。
@@ -103,7 +103,7 @@ class AttemptSummary:
         if view is None:
             return "採点中"
         if view.superseded:
-            # 出し直す前の提出（ADR 0035）。待っても結果は返らないので「待ち」と書かない。
+            # 出し直す前の提出（ADR 0036）。待っても結果は返らないので「待ち」と書かない。
             return "評価の対象外（出し直し済み）"
         if view.held_for_review:
             # 採点中と書かない。機械は終わっていて、待っている相手は教員である。
@@ -258,7 +258,7 @@ def load_progress(
     runs = uow.runs.latest_for_many([submission.id for submission in submissions])
     decisions = uow.reviews.decisions_for_runs([run.id for run in runs.values()])
 
-    # 学習者・課題ごとの最終の提出（ADR 0035）。確認後に返す回では、それより前の
+    # 学習者・課題ごとの最終の提出（ADR 0036）。確認後に返す回では、それより前の
     # 提出の結果を返さない。版をまたいで数えるので、課題で束ねる。
     version_task = {version.id: version.task_id for version in history}
     version_task.update({version.id: task.id for task, version in rows})
@@ -364,7 +364,7 @@ def _mark_adopted(
     保留中の提出を採用として示すと、そこに点が付いていないことが
     「0 点が採用された」に見える。
 
-    **確認後に返す回は最終の提出を採る**（`final_only`・ADR 0035）。教員側の
+    **確認後に返す回は最終の提出を採る**（`final_only`・ADR 0036）。教員側の
     `adopted_ids` と同じ規則で、最終の提出に点がまだ無ければ採用は無い。
     """
     if final_only:

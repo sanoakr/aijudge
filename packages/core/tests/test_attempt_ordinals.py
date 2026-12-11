@@ -38,7 +38,7 @@ def test_learners_and_tasks_are_counted_apart() -> None:
 
 
 def test_the_final_submission_is_the_last_per_learner_and_task() -> None:
-    """最終の提出は、学習者・課題ごとに最後のもの（ADR 0035）。版をまたぐ。"""
+    """最終の提出は、学習者・課題ごとに最後のもの（ADR 0036）。版をまたぐ。"""
     rows = [
         (_sid(1), A, TASK, T0, 1),
         (_sid(2), A, TASK, T0 + timedelta(days=5), 1),

@@ -1,9 +1,9 @@
-"""確認後に返す回は、学習者ごとに最終の提出だけを教員の確認に並べる（ADR 0035）。
+"""確認後に返す回は、学習者ごとに最終の提出だけを教員の確認に並べる（ADR 0036）。
 
 一覧から外す     出し直す前の提出は「人が読む」に並ばない。最終の提出は並ぶ
 確定させない     出し直す前の提出を開くと断り書きが出て、確定は 409
 件数も同じ       未確定の件数（`pending_counts`）にも数えない
-blind も外す     出し直す前の提出は blind 採点の候補にもならない
+blind も外す     この回の提出は、最終の提出も含めて blind 採点の対象にしない（ADR 0037）
 採用は最終       成績の採用は、点が低くても最終の提出
 ほかの回は従来   設定の無い回は、出し直す前の提出も並ぶ
 """
@@ -24,6 +24,7 @@ from test_console import world as world  # フィクスチャを借りる
 
 from aijudge_core import Role
 from aijudge_course_admin.finalization import pending_counts
+from aijudge_reviewconsole.rail_context import course_attention
 from aijudge_reviewconsole.submissions import adopted_ids, final_only_tasks
 
 
@@ -96,14 +97,39 @@ def test_pending_counts_only_the_final_submission(world: World) -> None:
 
 
 @needs_c_compiler
-def test_an_earlier_submission_is_not_a_blind_candidate(blind_world: World) -> None:
+def test_no_submission_of_the_unit_is_blind_sampled(blind_world: World) -> None:
+    """全件が blind に当たる世界でも、確認後に返す回は blind に回さない（ADR 0037）。"""
     _hold(blind_world)
     first, second = _twice(blind_world)
 
-    page = blind_world.client.get(f"/courses/{COURSE}/read").text
+    blind_page = blind_world.client.get(f"/courses/{COURSE}/blind").text
+    reveal = blind_world.client.get(f"/review/{second}/reveal", follow_redirects=False)
+    read_page = blind_world.client.get(f"/courses/{COURSE}/read").text
 
-    assert str(second)[:12] in page
-    assert str(first)[:12] not in page
+    # blind 採点へのリンクが無い（手動確定へ進む案内は出てよい）。
+    assert f"/review/{first}/blind" not in blind_page
+    assert f"/review/{second}/blind" not in blind_page
+    # 確定の画面を開いても blind へ送り返さない。
+    assert reveal.status_code == 200
+    # 最終の提出は、手動確定として読む一覧に並ぶ。
+    assert str(second)[:12] in read_page
+    assert str(first)[:12] not in read_page
+    # 左の帯の blind の件数にも数えない。
+    with blind_world.database.unit_of_work() as uow:
+        course = uow.identity.get_course(COURSE)
+        attention = course_attention(uow, course, blind_rate=1.0)
+    assert attention.blind == 0
+
+
+@needs_c_compiler
+def test_other_units_are_still_blind_sampled(blind_world: World) -> None:
+    """設定の無い回は従来どおり blind に回す（科目プロファイルの割合は変えない）。"""
+    _first, second = _twice(blind_world)
+
+    reveal = blind_world.client.get(f"/review/{second}/reveal", follow_redirects=False)
+
+    assert reveal.status_code == 303
+    assert reveal.headers["location"].endswith(f"/review/{second}/blind")
 
 
 @needs_c_compiler

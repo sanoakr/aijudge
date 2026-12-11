@@ -885,7 +885,7 @@ def adopted_ids(
     ので、そこから採用を決めると「この頁の中でいちばん高い提出」になる
     （#255）。採用はコース全体で決まる事実である。
 
-    **確認後に返す回は最終の提出を採る**（ADR 0035）。`final_only` はその課題の ID
+    **確認後に返す回は最終の提出を採る**（ADR 0036）。`final_only` はその課題の ID
     （`final_only_tasks`）。レポートは最後に出したものを評価するので、点の高さでは
     選ばない。最終の提出に点がまだ無ければ（採点中・保留）採用は無い ── 出し直す前の
     提出の点で埋めると、教員が読んでいない点が成績に出る。
@@ -928,7 +928,7 @@ def _order(row: ScoredRow) -> tuple[datetime, int, str]:
 
 
 def final_only_tasks(uow: object, course_id: object) -> frozenset[str]:
-    """採用に最終の提出を採る課題（確認後に返す回・ADR 0035）の ID。"""
+    """採用に最終の提出を採る課題（確認後に返す回・ADR 0036）の ID。"""
     tasks = uow.tasks.list_for_course(course_id)  # type: ignore[attr-defined]
     return frozenset(str(task.id) for task in tasks if task.results_after_review)
 

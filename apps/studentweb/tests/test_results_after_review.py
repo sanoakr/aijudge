@@ -191,7 +191,7 @@ def test_the_instructor_review_returns_the_result(world: World) -> None:
     assert 'class="score"' in body
 
 
-# -- 最終の提出だけを評価する（ADR 0035） ------------------------------------
+# -- 最終の提出だけを評価する（ADR 0036） ------------------------------------
 
 SUPERSEDED = "最後に出した提出だけ"
 

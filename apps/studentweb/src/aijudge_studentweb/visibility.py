@@ -248,7 +248,7 @@ class ResultView:
     request_closed_by_regrade: bool = False
     # 教員の確認を待っていて、結果を何も持っていないか（ADR 0033）。
     held_for_review: bool = False
-    #: 確認後に返す回で、後に出し直した提出か（ADR 0035）。評価するのは最終の提出だけ
+    #: 確認後に返す回で、後に出し直した提出か（ADR 0036）。評価するのは最終の提出だけ
     #: なので、この提出の結果は（確認済みでも）返さない。`held_for_review` も真になる。
     superseded: bool = False
 
@@ -353,7 +353,7 @@ def build_result_view(
     deadline: datetime | None = None,
     #: 教員が確認するまで結果を見せない回か（`Task.results_after_review`・ADR 0033）。
     results_after_review: bool = False,
-    #: この提出の後に、同じ学習者が同じ課題へ出し直しているか（ADR 0035）。
+    #: この提出の後に、同じ学習者が同じ課題へ出し直しているか（ADR 0036）。
     #: 効くのは確認後に返す回だけ。
     superseded: bool = False,
     #: 確定したあとも依頼できる期限（`Task.review_requests_until`・2026-11-17）。
@@ -384,7 +384,7 @@ def build_result_view(
     学習者に見せる顔は教員が読んだ方を採る ── 後から人が読んだのなら、
     それがその成績について言える一番強いことだから。
     """
-    # **確認後に返す回は、最終の提出だけを評価する**（ADR 0035）。出し直す前の提出は、
+    # **確認後に返す回は、最終の提出だけを評価する**（ADR 0036）。出し直す前の提出は、
     # 確認済みでも結果を返さない ── 返すと、同じ課題に評価が 2 つ並ぶ。
     if results_after_review and superseded:
         return ResultView(
