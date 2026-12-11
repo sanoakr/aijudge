@@ -236,16 +236,55 @@
     <li>
       <span class="mono desc">{{ past.reviewed_at | local('%Y-%m-%d %H:%M') }}</span>
       {% if who %}<span class="mono">{{ who }}</span>{% endif %}
-      ── {{ past.comment }}
+      <div class="review-comment" style="white-space:pre-line">{{ past.comment }}</div>
     </li>
     {% endfor %}
   </ul>
 </details>
 {% endif %}
 {% endif %}
+{# **合計点を並べて出す**（2026-12-11）。以前は `run.score_ratio`（減点前の AI の評価）を
+   割合で 1 つ出すだけで、段階を直したあとの合計も、配点に直した点も分からなかった。
+   AI と確定済みはサーバ（`final_score`）が作り、「選んでいる段階」は下の script が
+   同じ規則（重み × 段階の割合 − 遅延の減点）で作る。 #}
+{% macro amount(ratio) -%}
+  {%- if totals.max_score -%}
+    <b>{{ '%g' | format((ratio * totals.max_score) | round(2)) }}</b> / {{ '%g' | format(totals.max_score) }} 点
+    <span class="desc">（{{ '%.1f' | format(ratio * 100) }}%）</span>
+  {%- else -%}
+    <b>{{ '%.1f' | format(ratio * 100) }}%</b>
+  {%- endif -%}
+{%- endmacro %}
+<table class="totals" id="score-totals"
+       data-max-score="{{ totals.max_score if totals.max_score else '' }}"
+       data-penalty="{{ totals.penalty_ratio }}">
+  <tr>
+    <th>AI の採点</th>
+    <td>{{ amount(totals.ai.final) }}
+      {% if totals.ai.penalized %}<span class="desc">（減点前 {{ '%.1f' | format(totals.ai.evaluation * 100) }}%）</span>{% endif %}
+      {% if totals.ai_provisional %}<br><span class="desc">人が採点する観点・採点できなかった観点を除いた暫定の値です。</span>{% endif %}
+    </td>
+  </tr>
+  {% if totals.confirmed %}
+  <tr>
+    <th>確定済みの成績</th>
+    <td>{% if totals.confirmed_withheld %}<span class="desc">保留（段階の入っていない観点があります）</span>
+      {% else %}{{ amount(totals.confirmed.final) }}
+      {% if totals.confirmed.penalized %}<span class="desc">（減点前 {{ '%.1f' | format(totals.confirmed.evaluation * 100) }}%）</span>{% endif %}
+      {% endif %}</td>
+  </tr>
+  {% endif %}
+  {% if not awaiting_ai %}
+  <tr class="live">
+    <th>選んでいる段階での合計</th>
+    <td><span data-live-total>—</span>
+      <br><span class="desc" data-live-note>下で段階を選ぶと計算し直します。</span></td>
+  </tr>
+  {% endif %}
+</table>
 <p class="desc">
-  総合 {{ '%.1f' | format(run.score_ratio * 100) }}% ／ 確信度 {{ '%.2f' | format(run.confidence) }}
-  ／ 振り分け {{ run.routing.value }}
+  確信度 {{ '%.2f' | format(run.confidence) }} ／ 振り分け {{ run.routing.value }}
+  {% if totals.penalty_ratio %}／ 遅延の減点 {{ '%.0f' | format(totals.penalty_ratio * 100) }}%{% endif %}
 </p>
 {% if awaiting_ai %}
 <p class="desc">AI 評価の到着後に確定できます。</p>
@@ -279,7 +318,7 @@
   #}
   {% for row in rows %}
   {# `criterion` は AND の打ち切りを画面で判定し直すための目印（#675）。 #}
-  <fieldset class="criterion">
+  <fieldset class="criterion" data-weight="{{ row.criterion.weight }}">
     {# **採点の基準をこの場に出す。** 段階を選ぶ画面に、重みと段階の得点が
        無かった ── 段階を動かすと点がどう動くのかが分からないまま確定して
        いた。基準を別の画面に見に行かせると、確定の判断が記憶に頼る。 #}
@@ -303,7 +342,7 @@
                {% if (row.human_level if row.human_level is not none else row.ai_level) == level.level %}checked{% endif %}
                {% if row.ai_level == level.level %}data-ai-level="1"{% endif %}
                data-ratio="{{ level.score_ratio }}"
-               data-rubric-line="{{ row.criterion.title }}: {{ level.label }}（{{ '%.0f' | format(level.score_ratio * 100) }}%）{% if level.descriptor | trim %} ── {{ level.descriptor | trim }}{% endif %}">
+               data-rubric-block="{{ rubric_blocks[row.criterion.id][level.level] }}">
         <span class="lv">{{ level.level }}: {{ level.label }}</span>
         {# **説明文には名前を付ける**（`.lv-text`）。無名の span だと、狭い幅で
            縮む相手を CSS が名指しできず、日本語が 1 文字ずつの縦並びになる。 #}
@@ -340,7 +379,7 @@
       提出 {{ run.penalty.submitted_at | local('%m/%d %H:%M') }}
     </p>
     <label>
-      <input type="checkbox" name="waive_penalty" value="1"
+      <input type="checkbox" name="waive_penalty" value="1" data-waive
         {% if review and review.penalty_waived %}checked{% endif %}>
       この減点を免除する（理由は下の根拠欄に書いてください）
     </label>
@@ -360,7 +399,8 @@
 
        **段階を選び直すと入れ替える。** ただし教員が欄を書き換えたあとは触らない
        （下のスクリプト）。書き足した根拠を機械が消さない。 #}
-    <textarea id="comment" name="comment" rows="5" required{% if review %} data-reviewed="1"{% endif %} minlength="{{ min_reason }}"
+    <textarea id="comment" name="comment" rows="12" required{% if review %} data-reviewed="1"{% endif %} minlength="{{ min_reason }}"
+      data-lead="{{ justification_lead }}"
       placeholder="例: テストケース 3 の想定出力を確認しました。仕様どおりで、判定は妥当です。"
       >{% if review %}{{ review.comment }}{% else %}{{ default_comment }}{% endif %}</textarea>
     {% if not review %}
@@ -389,6 +429,8 @@
        画面は「押したのに何も起きない」ようにしか見えない ── 断るより、
        断る操作を見せない方がよい。経路の側でも拒む（`app.py`）ので、
        これは見た目の都合ではなく、二重の守りの手前側である。 #}
+    {# 選んでいる段階での合計（2026-12-11）。押す直前に、何点で確定するかを見せる。 #}
+    <span class="live-total">合計 <span data-live-total>—</span></span>
     <span class="spacer">
       {% if superseded %}後に出し直された提出です（最後の提出だけを評価します）
       {% elif not can_return_result %}この問題セットの結果を学習者に返せるのは担当教員だけです
@@ -402,19 +444,21 @@
 </form>
 {# 段階を選び直したら、根拠の欄の記述を入れ替える（2026-10-01）。**欄がまだ自動で
    入れた文のままのときだけ** ── 教員が書き足した根拠を消さない。並びは観点の順で、
-   サーバの `rubric_text.level_lines` と同じ形の行を組む（初期値と食い違わない）。 #}
+   塊の文はサーバ（`rubric_text.criterion_block`）が作り、ここは `join_blocks` と同じ形で
+   つなぐだけ（初期値と食い違わない・2026-12-11）。 #}
 <script>
 (function () {
   var box = document.getElementById("comment");
   if (!box || box.dataset.reviewed) { return; }
   var form = box.form;
   function compose() {
-    var lines = [];
+    var blocks = [];
     form.querySelectorAll("fieldset").forEach(function (set) {
-      var picked = set.querySelector("input[type=radio][data-rubric-line]:checked");
-      if (picked) { lines.push(picked.dataset.rubricLine); }
+      var picked = set.querySelector("input[type=radio][data-rubric-block]:checked");
+      if (picked) { blocks.push(picked.dataset.rubricBlock); }
     });
-    return lines.join("\n");
+    if (!blocks.length) { return ""; }
+    return [box.dataset.lead].concat(blocks).join("\n\n");
   }
   var auto = box.value;
   var add = document.getElementById("add-ai-draft");
@@ -431,7 +475,7 @@
   }
   function reflect() { if (differs) { differs.hidden = !disagrees(); } }
   form.addEventListener("change", function (event) {
-    if (!event.target.matches("input[type=radio][data-rubric-line]")) { return; }
+    if (!event.target.matches("input[type=radio][data-rubric-block]")) { return; }
     reflect();
     if (box.value !== auto) { return; }
     auto = compose();
@@ -488,6 +532,50 @@
 })();
 </script>
 {% endif %}
+{# **選んでいる段階での合計**（2026-12-11）。規則は `final_score` と同じ ── 観点ごとに
+   重み × 選んだ段階の割合を足し、遅延の減点（免除していなければ）を引き、0〜1 に収める。
+   打ち切った観点は選択が外れているので 0% として数える（`_reviewed_evaluation` と同じ）。
+   段階の選ばれていない観点が残っていれば、合計は出さない。 #}
+<script>
+(function () {
+  var table = document.getElementById("score-totals");
+  var sets = Array.prototype.slice.call(document.querySelectorAll("fieldset.criterion"));
+  if (!table || !sets.length) { return; }
+  var form = sets[0].form;
+  var maxScore = parseFloat(table.dataset.maxScore);
+  var penalty = parseFloat(table.dataset.penalty) || 0;
+  var waive = form.querySelector("input[data-waive]");
+  var outs = document.querySelectorAll("[data-live-total]");
+  var note = table.querySelector("[data-live-note]");
+  function fmt(ratio) {
+    var pct = (Math.round(ratio * 1000) / 10).toFixed(1) + "%";
+    if (!(maxScore > 0)) { return pct; }
+    var points = Math.round(ratio * maxScore * 100) / 100;
+    return points + " / " + maxScore + " 点（" + pct + "）";
+  }
+  function update() {
+    var total = 0;
+    var missing = 0;
+    sets.forEach(function (set) {
+      var levels = set.querySelector(".levels");
+      if (levels && levels.hidden) { return; }
+      var picked = set.querySelector("input[type=radio][data-ratio]:checked");
+      if (!picked) { missing += 1; return; }
+      total += parseFloat(set.dataset.weight) * parseFloat(picked.dataset.ratio);
+    });
+    var cut = (waive && waive.checked) ? 0 : penalty;
+    var text = missing ? "—" : fmt(Math.min(1, Math.max(0, total - cut)));
+    outs.forEach(function (out) { out.textContent = text; });
+    if (note) {
+      note.textContent = missing
+        ? "段階を選んでいない観点が " + missing + " つあります。"
+        : (cut > 0 ? "遅延の減点 " + Math.round(cut * 100) + "% を引いた値です。" : "段階を選び直すと計算し直します。");
+    }
+  }
+  form.addEventListener("change", update);
+  update();
+})();
+</script>
 {% if review %}</details>{% endif %}
 {% endif %}
 </div>{# .right #}

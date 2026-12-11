@@ -22,7 +22,12 @@ from test_console import (
 from test_console import blind_world as blind_world  # フィクスチャを借りる
 
 from aijudge_core import FinalizationSource
-from aijudge_course_admin.rubric_text import AGREED_PREFIX, level_lines, rubric_justification
+from aijudge_course_admin.rubric_text import (
+    AGREED_PREFIX,
+    LEAD,
+    level_blocks,
+    rubric_justification,
+)
 
 
 def _machine(world: World, submission_id) -> dict:
@@ -167,10 +172,14 @@ def test_the_reveal_page_starts_with_the_rubric_text_of_the_chosen_levels(
 
     body = blind_world.client.get(f"/review/{accepted.submission.id}/reveal").text
 
-    # **blind の段階**（最初に選ばれている方）の記述が入る。
-    expected = level_lines(blind_world.task_version.criteria, differing)
-    assert expected and all(line in body for line in expected)
-    assert "data-rubric-line=" in body
+    # **blind の段階**（最初に選ばれている方）の塊が入る。所見の有無は観点ごとに
+    # 違う（機械と同じ段階にだけ付く）ので、見出しの行で確かめる。
+    heads = [
+        block.splitlines()[0]
+        for block in level_blocks(blind_world.task_version.criteria, differing)
+    ]
+    assert heads and all(head in body for head in heads)
+    assert "data-rubric-block=" in body
 
 
 def test_the_text_lists_each_chosen_level_and_marks_an_agreement() -> None:
@@ -191,10 +200,10 @@ def test_the_text_lists_each_chosen_level_and_marks_an_agreement() -> None:
     )
 
     assert rubric_justification([criterion], {criterion.id: 1}) == (
-        "認定証が確認できる: 一部（50%） ── 学籍番号が読めない"
+        f"{LEAD}\n\n■ 認定証が確認できる: 一部（50%）\n　学籍番号が読めない"
     )
     assert rubric_justification([criterion], {criterion.id: 0}, agreed=True) == (
-        f"{AGREED_PREFIX}\n認定証が確認できる: 未達（0%） ── 提出が無い"
+        f"{AGREED_PREFIX}\n{LEAD}\n\n■ 認定証が確認できる: 未達（0%）\n　提出が無い"
     )
 
 

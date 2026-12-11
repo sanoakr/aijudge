@@ -191,3 +191,6 @@ a.button{display:inline-block;font-weight:700;background:var(--shu);color:#fff;b
   padding:10px 22px;text-decoration:none;white-space:nowrap}
 a.button:hover{filter:brightness(1.08)}
 .resubmit{gap:12px;align-items:center;margin:16px 0}
+/* 担当教員の根拠（2026-12-11）。観点ごとの塊を改行と空行で区切って書くので、改行を保つ。
+   以前は 1 段落につながり、どの観点の話か読み取れなかった。 */
+.review-comment{white-space:pre-line}
