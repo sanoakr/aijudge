@@ -43,7 +43,7 @@ def attempt_ordinals(
 def final_submission_ids(
     rows: Iterable[tuple[SubmissionId, UserId, TaskId, datetime, int]],
 ) -> frozenset[SubmissionId]:
-    """学習者・課題ごとの**最終の提出**（ADR 0035）。並べ方は `attempt_ordinals` と同じ。
+    """学習者・課題ごとの**最終の提出**（ADR 0036）。並べ方は `attempt_ordinals` と同じ。
 
     確認後に返す回（`Task.results_after_review`）では、評価するのはこの提出だけで
     ある。呼ぶ側は、その学習者のその課題の提出を**全部**渡すこと（一部だけだと、

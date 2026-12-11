@@ -352,6 +352,8 @@ class Console:
         self.learner_url = learner_url.rstrip("/")
         self.learner_port = learner_port
         self._rates: dict[str, float] = {}
+        # 課題版 → 確認後に返す回か（`returned_after_review`）。
+        self._held_versions: dict[str, bool] = {}
         self._registry: EvaluatorRegistry | None = None
         self._ai_judged: dict[tuple[str, str], bool] = {}
         # 保存のあとに一度だけ出す知らせ（`aijudge_reviewconsole.notices`）。
@@ -452,7 +454,35 @@ class Console:
             return False
         if not is_blind_sample(str(submission.id), self.blind_sample_rate(course.subject_profile)):
             return False
-        return self.judged_by_ai(course, task_version_id or submission.task_version_id, uow)
+        version_id = task_version_id or submission.task_version_id
+        if self.returned_after_review(version_id, uow):
+            return False
+        return self.judged_by_ai(course, version_id, uow)
+
+    def returned_after_review(self, task_version_id: object, uow: Any = None) -> bool:
+        """この課題版の課題が、確認後に結果を返す回か（ADR 0033）。
+
+        **こうした回は blind 採点の母集団に入れない**（ADR 0037）。教員が全件を読んで
+        から返すので、AI を見る前に段階を付ける手順を前に置いても、手間が増えるだけで
+        確認は省けない。課題（`Task`）の設定なので版の数だけ引けば済むが、版から
+        課題を引く手間を一覧の行ごとに払わないよう、版 ID ごとに覚える。設定を
+        変えたら再起動まで古い値が残るが、回の途中で切り替えるものではない。
+        読めないときは偽 ── **今までどおり抽出する**側に倒す。
+        """
+        key = str(task_version_id)
+        cached = self._held_versions.get(key)
+        if cached is not None:
+            return cached
+        if uow is None:
+            with self.database.unit_of_work() as opened:
+                return self.returned_after_review(task_version_id, opened)
+        held = False
+        version = uow.tasks.get_version(task_version_id)
+        if version is not None:
+            task = uow.tasks.get_task(version.task_id)
+            held = bool(task is not None and task.results_after_review)
+        self._held_versions[key] = held
+        return held
 
     def source_of(self, submission: Submission) -> str:
         """提出物を本文として読む。**読めるものだけ**（#75）。
@@ -1482,7 +1512,7 @@ def create_app(console: Console, *, min_sample_size: int = 30) -> FastAPI:
         # 同じ段階を選び直して根拠を打つのは手間でしかない。教員はこの 1 件を
         # 実際に読んでいるので、`HumanReview` として記録してよい（ADR 0010 の
         # 区別は保たれる ── 一致度の標本は blind の側で、ここでは増えも減りもしない）。
-        # 出し直す前の提出（ADR 0035）は一致しても確定しない ── 評価しない提出である。
+        # 出し直す前の提出（ADR 0036）は一致しても確定しない ── 評価しない提出である。
         agreed = (
             _blind_agrees(fresh, parsed)
             and _may_return_result(console, me, fresh)
@@ -1734,7 +1764,7 @@ def create_app(console: Console, *, min_sample_size: int = 30) -> FastAPI:
                 "can_correct": _is_course_instructor(console, me, context.course.id),
                 # 確認後に返す回の確定は教員だけ（ADR 0033 §6）。経路の側でも断る。
                 "can_return_result": _may_return_result(console, me, context),
-                # 確認後に返す回で、後に出し直された提出か（ADR 0035）。確定させない。
+                # 確認後に返す回で、後に出し直された提出か（ADR 0036）。確定させない。
                 "superseded": _superseded(console, context),
                 # AI の採点・確定済みの成績・配点（2026-12-11）。段階を選び直したときの
                 # 合計は画面の側で計算し直す（同じ規則を `reveal.html` が持つ）。
@@ -1843,7 +1873,7 @@ def create_app(console: Console, *, min_sample_size: int = 30) -> FastAPI:
             _require_course_instructor(console, me, context.course.id)
         # **確認後に返す回は 1 件目から教員だけ**（ADR 0033 §6）。保存がそのまま
         # 学習者への返却になるので、TA に分担させない。
-        # **出し直す前の提出は確定しない**（ADR 0035）。評価するのは最終の提出だけで、
+        # **出し直す前の提出は確定しない**（ADR 0036）。評価するのは最終の提出だけで、
         # ここで確定すると学習者に 2 つの評価が並ぶ。
         if _superseded(console, context):
             raise HTTPException(
@@ -2443,7 +2473,7 @@ def _blind_rows(
                 continue
             version = uow.tasks.get_version(submission.task_version_id)
             task = None if version is None else uow.tasks.get_task(version.task_id)
-            # 確認後に返す回の、出し直す前の提出は求めない（ADR 0035・帯と同じ）。
+            # 確認後に返す回の、出し直す前の提出は求めない（ADR 0036・帯と同じ）。
             if not _evaluated(uow, task, evaluated).includes(submission.id):
                 continue
             rows.append(
@@ -2514,7 +2544,7 @@ def _open_rows(console: Console, course: Course) -> tuple[dict, ...]:
                 continue
             version = uow.tasks.get_version(submission.task_version_id)
             task = None if version is None else uow.tasks.get_task(version.task_id)
-            # 確認後に返す回は、学習者ごとの最終の提出だけを並べる（ADR 0035）。
+            # 確認後に返す回は、学習者ごとの最終の提出だけを並べる（ADR 0036）。
             # 出し直す前の提出は評価しないので、読むことも閉じることも求めない。
             if not _evaluated(uow, task, evaluated).includes(submission.id):
                 continue
@@ -2558,7 +2588,7 @@ def _open_rows(console: Console, course: Course) -> tuple[dict, ...]:
 def _evaluated(
     uow, task: Task | None, cache: dict[str, EvaluatedSubmissions]
 ) -> EvaluatedSubmissions:
-    """課題ごとの評価する提出（ADR 0035）。一覧 1 回のあいだ課題ごとに 1 度だけ引く。"""
+    """課題ごとの評価する提出（ADR 0036）。一覧 1 回のあいだ課題ごとに 1 度だけ引く。"""
     if task is None:
         return EVERY_SUBMISSION
     key = str(task.id)
@@ -2750,7 +2780,7 @@ def _is_course_instructor(console, me: Principal, course_id: CourseId) -> bool:
 
 
 def _superseded(console, context: _Context) -> bool:
-    """確認後に返す回で、この提出の後に同じ学習者が出し直しているか（ADR 0035）。"""
+    """確認後に返す回で、この提出の後に同じ学習者が出し直しているか（ADR 0036）。"""
     task = context.task
     if task is None or not task.results_after_review or context.submission.is_trial:
         return False

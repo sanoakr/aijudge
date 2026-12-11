@@ -302,7 +302,7 @@ def build_gradebook(
     enrolled = {person.user_id for person in people}
 
     rows = tuple(row for row in scored if not row.is_trial and row.learner_id in enrolled)
-    # 確認後に返す回は最終の提出を採る（ADR 0035）。列は課題を持っているのでそこから読む。
+    # 確認後に返す回は最終の提出を採る（ADR 0036）。列は課題を持っているのでそこから読む。
     final_only = {str(column.task.id) for column in every if column.task.results_after_review}
     adopted = adopted_ids(rows, max_scores, final_only=final_only)
     by_cell: dict[tuple[str, str], list[ScoredRow]] = {}

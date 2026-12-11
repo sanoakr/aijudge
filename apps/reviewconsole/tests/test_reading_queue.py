@@ -24,6 +24,9 @@ from test_console import world as world  # フィクスチャを借りる
 
 from aijudge_core import Role
 
+# コンパイルできない提出。採点は人の確認（`review_required`）に振り分けられる。
+NOT_COMPILING = b"int main( {\n"
+
 
 @needs_c_compiler
 def test_a_sampled_submission_opens_the_blind_page(blind_world: World) -> None:
@@ -59,9 +62,13 @@ def test_a_submission_in_both_lists_is_blind_first(blind_world: World) -> None:
     確定の画面を開いても抽出の門が blind へ回すので、先に AI を見せる行き先を
     並べない。
     """
-    _, accepted = _instructor_and_submission(blind_world)
+    # 手動確定の推奨に並べる。**確認後に返す回は使えない** ── その回は blind の対象に
+    # しない（ADR 0037）。コンパイルできない提出は人の確認に振り分けられる。
+    learner = blind_world.register("s2400001", role=Role.LEARNER)
+    blind_world.register("instructor", role=Role.INSTRUCTOR)
+    accepted = blind_world.submit(learner, NOT_COMPILING)
     blind_world.worker.run_until_empty()
-    _hold_results(blind_world)
+    blind_world.login("instructor")
     sid = accepted.submission.id
 
     page = blind_world.client.get(f"/courses/{COURSE}/read").text

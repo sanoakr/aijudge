@@ -3,7 +3,7 @@
 TA は断られる    1 件目の確定でも断る（画面のボタンも押せない）
 教員は返せる     同じ提出を教員は確定できる
 ほかの回は従来   設定の無い回は、TA も 1 件目を確定できる
-blind の一致     TA の blind が AI と一致しても、その場で確定しない
+blind は無い     この回の提出は blind 採点の対象にせず、送っても断る（ADR 0037）
 """
 
 from __future__ import annotations
@@ -88,32 +88,24 @@ def test_an_assistant_can_still_finalize_other_units(world: World) -> None:
 
 
 @needs_c_compiler
-def test_an_assistants_agreeing_blind_mark_does_not_return_it(blind_world: World) -> None:
+def test_a_blind_mark_is_refused_in_the_unit(blind_world: World) -> None:
+    """全件が抽出に当たる世界でも、この回の blind 採点は断る（ADR 0037）。
+
+    以前は blind が AI と一致したとき、TA なら確定せず教員なら確定していた（ADR 0033
+    §6）。この回は教員が全件を読むので、blind で段階を付けてから確定の画面でもう一度
+    読む手間を求めない。教員も TA も、確定の画面で段階を決める。
+    """
     _hold(blind_world)
     _instructor, submission_id, run, machine = _graded(blind_world)
     blind_world.register("ta", role=Role.ASSISTANT)
-    blind_world.login("ta")
 
-    response = blind_world.client.post(
-        f"/review/{submission_id}/blind",
-        data=_agree_form(blind_world, machine),
-        follow_redirects=False,
-    )
+    for login in ("instructor", "ta"):
+        blind_world.login(login)
+        response = blind_world.client.post(
+            f"/review/{submission_id}/blind",
+            data=_agree_form(blind_world, machine),
+            follow_redirects=False,
+        )
+        assert response.status_code == 409, response.text
 
-    assert response.status_code == 303, response.text
     assert _reviews(blind_world, run) == 0
-
-
-@needs_c_compiler
-def test_an_instructors_agreeing_blind_mark_returns_it(blind_world: World) -> None:
-    _hold(blind_world)
-    _instructor, submission_id, run, machine = _graded(blind_world)
-
-    response = blind_world.client.post(
-        f"/review/{submission_id}/blind",
-        data=_agree_form(blind_world, machine),
-        follow_redirects=False,
-    )
-
-    assert response.status_code == 303, response.text
-    assert _reviews(blind_world, run) == 1
