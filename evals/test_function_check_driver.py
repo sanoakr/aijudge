@@ -37,7 +37,13 @@ from aijudge_core import (
     TestCase as CaseModel,
 )
 from aijudge_core.ids import ArtifactId, CourseId, CriterionId, SubmissionId, TaskVersionId, UserId
-from aijudge_eval_code_test_runner import DRIVER_KEY, FUNCTION_CHECK_ID
+from aijudge_eval_code_test_runner import (
+    CRITERION_KEY,
+    DRIVER_KEY,
+    FUNCTION_CHECK_ID,
+    SCORING_KEY,
+    SCORING_RATIO,
+)
 from aijudge_grading import GradingPipeline, default_registry, load_profile, protocol
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -271,3 +277,132 @@ def test_a_driver_without_prototypes_still_names_the_missing_function(task_versi
     assert run.score_ratio == pytest.approx(0.0)
     assert "関数 sqsum() が定義されていません" in _score_of(run, FUNCTION.id).rationale
     assert _grade(REFERENCE, version).score_ratio == pytest.approx(1.0)
+
+
+# --- 観点を分ける（2026-12-20） ---------------------------------------------
+# 定義 0.1（全か無か）→ 動作 0.4（参照解答の main() から呼んで部分点）→ 正しさ 0.4
+# → インデント 0.1 の AND。動作の検査は入出力のケースと同じ入出力を使う。
+
+BEHAVIOR = RubricCriterion(
+    id=CriterionId("crt_" + "9" * 32),
+    code="behavior",
+    title="関数の動作",
+    description="参照解答の main() から呼んで、指定の関数が正しく動くか。",
+    weight=0.4,
+    levels=(
+        RubricLevel(level=0, label="未達", descriptor="どの入力でも違う", score_ratio=0.0),
+        RubricLevel(level=1, label="一部", descriptor="一部の入力で正しい", score_ratio=0.5),
+        RubricLevel(level=2, label="達成", descriptor="すべての入力で正しい", score_ratio=1.0),
+    ),
+    evaluator_id=FUNCTION_CHECK_ID,
+)
+
+# 参照解答の main() だけ（関数の定義を除いたもの）。
+REFERENCE_MAIN = """#include <stdio.h>
+
+int sqsum(int n);
+
+int main(void)
+{
+    int n;
+    scanf("%d", &n);
+    printf("%d\\n", sqsum(n));
+    return 0;
+}
+"""
+
+
+def _behavior(name: str, given: str, expected: str) -> CaseModel:
+    return CaseModel(
+        name=name,
+        evaluator_id=FUNCTION_CHECK_ID,
+        payload={
+            "input": given,
+            "expected": expected,
+            DRIVER_KEY: REFERENCE_MAIN,
+            CRITERION_KEY: BEHAVIOR.code,
+            SCORING_KEY: SCORING_RATIO,
+        },
+    )
+
+
+@pytest.fixture(scope="module")
+def split_version(task_version):
+    correctness = task_version.criteria[1].model_copy(update={"weight": 0.4})
+    indentation = INDENTATION.model_copy(update={"weight": 0.1})
+    io1, io2, check = task_version.test_cases
+    return task_version.model_copy(
+        update={
+            "criteria": (FUNCTION, BEHAVIOR, correctness, indentation),
+            "test_cases": (
+                io1,
+                io2,
+                check,
+                _behavior("behavior1", "2\n", "5\n"),
+                _behavior("behavior2", "4\n", "30\n"),
+            ),
+        }
+    )
+
+
+def test_split_criteria_give_full_marks_to_the_reference(split_version) -> None:
+    run = _grade(REFERENCE, split_version)
+    assert run.score_ratio == pytest.approx(1.0)
+    check = _result(run, FUNCTION_CHECK_ID).raw_output
+    assert [(case["name"], case["criterion"]) for case in check["cases"]] == [
+        ("function1", "function"),
+        ("behavior1", "behavior"),
+        ("behavior2", "behavior"),
+    ]
+
+
+def test_a_function_right_for_some_inputs_gets_partial_behavior(split_version) -> None:
+    """n が 3 を超えると誤る関数。定義は満点で、動作は 2 件中 1 件の割合。
+
+    全か無かの検査（`check/`）も同じ関数を呼ぶので、そちらを定義だけの検査に
+    差し替えて確かめる（関数を呼ばない検査なら動作の誤りで落ちない）。
+    """
+    definition_only = DRIVER.replace(
+        'printf("%d %d %d\\n", sqsum(0), sqsum(3), sqsum(10));',
+        'printf("ok\\n");\n    if (0) sqsum(0);',
+    )
+    io1, io2, check, b1, b2 = split_version.test_cases
+    check = check.model_copy(
+        update={"payload": {**check.payload, DRIVER_KEY: definition_only, "expected": "ok\n"}}
+    )
+    version = split_version.model_copy(update={"test_cases": (io1, io2, check, b1, b2)})
+    source = REFERENCE.replace("return sum;", "return n > 3 ? 0 : sum;")
+    run = _grade(source, version)
+    assert _score_of(run, FUNCTION.id).score_ratio == pytest.approx(1.0)
+    behavior = _score_of(run, BEHAVIOR.id)
+    assert behavior.score_ratio == pytest.approx(0.5)
+    assert "2 件中 1 件" in behavior.rationale
+    # 0.1 + 0.4 × 0.5 + 正しさ 0.4 × 0.5（1 件一致）+ インデント 0.1
+    assert run.score_ratio == pytest.approx(0.1 + 0.2 + 0.2 + 0.1)
+
+
+def test_a_behavior_check_that_never_passes_stops_the_and_chain(split_version) -> None:
+    """動作の検査が 1 件も通らなければ 0% で、後ろの観点は評価しない。"""
+    definition_only = DRIVER.replace(
+        'printf("%d %d %d\\n", sqsum(0), sqsum(3), sqsum(10));',
+        'printf("ok\\n");\n    if (0) sqsum(0);',
+    )
+    io1, io2, check, b1, b2 = split_version.test_cases
+    check = check.model_copy(
+        update={"payload": {**check.payload, DRIVER_KEY: definition_only, "expected": "ok\n"}}
+    )
+    version = split_version.model_copy(update={"test_cases": (io1, io2, check, b1, b2)})
+    source = INLINE.replace(
+        "int main(void)", "int sqsum(int n)\n{\n    return n;\n}\n\nint main(void)"
+    )
+    run = _grade(source, version)
+    assert run.score_ratio == pytest.approx(0.1)
+    assert _score_of(run, BEHAVIOR.id).score_ratio == pytest.approx(0.0)
+
+
+def test_a_check_naming_an_unknown_criterion_fails_the_evaluator(split_version) -> None:
+    io1, io2, check, b1, b2 = split_version.test_cases
+    stray = b1.model_copy(update={"payload": {**b1.payload, CRITERION_KEY: "nope"}})
+    version = split_version.model_copy(update={"test_cases": (io1, io2, check, stray, b2)})
+    run = _grade(REFERENCE, version)
+    assert _result(run, FUNCTION_CHECK_ID).status.value == "failed"

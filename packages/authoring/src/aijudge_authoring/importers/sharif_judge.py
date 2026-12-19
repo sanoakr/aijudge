@@ -49,6 +49,13 @@ FUNCTION_CHECK_DIR = "check"
 FUNCTION_CHECK_DRIVER = "driver.c"
 # 評価器が検査用のソースを読む `payload` のキー（`aijudge_eval_code_test_runner.DRIVER_KEY`）。
 FUNCTION_CHECK_DRIVER_KEY = "driver"
+# 観点を名指しした検査のディレクトリ（`check-<観点の code>/`）の接頭辞。
+FUNCTION_CHECK_NAMED_PREFIX = FUNCTION_CHECK_DIR + "-"
+# 検査がどの観点にあたるか・どう点にするかを評価器に渡す `payload` のキー
+# （`aijudge_eval_code_test_runner.CRITERION_KEY` / `SCORING_KEY` / `SCORING_RATIO`）。
+FUNCTION_CHECK_CRITERION_KEY = "criterion"
+FUNCTION_CHECK_SCORING_KEY = "scoring"
+FUNCTION_CHECK_SCORING_RATIO = "ratio"
 
 
 class ImportError_(Exception):
@@ -145,7 +152,7 @@ def collect_test_cases(
 
 
 def collect_function_checks(problem_dir: Path) -> tuple[TestCase, ...]:
-    """`check/` の関数の検査を TestCase にする（無ければ空）。
+    """関数の検査（`check/` と `check-<観点の code>/`）を TestCase にする（無ければ空）。
 
         pN/check/driver.c          検査用の main()（指定の関数を呼んで結果を出力する）
         pN/check/out/output1.txt   その期待出力（1 ファイル = 1 件）
@@ -154,39 +161,106 @@ def collect_function_checks(problem_dir: Path) -> tuple[TestCase, ...]:
     `in/` を任意にしたのは、検査用の main() はふつう入力を読まないから。
     `driver.c` が無いのに `out/` がある（またはその逆）なら壊れている ── 黙って
     0 件にすると、関数の検査を書いたつもりの課題が検査なしで採点される。
+
+    ## 観点を名指しした検査（`check-<観点の code>/`）
+
+    `check/` は「関数があるか」を問う観点（評価器を名指しした最初の観点）にあたり、
+    1 件でも通らなければ 0%（2025 年度からの扱い）。それとは別に、**関数の動作**を
+    部分点で問う観点を置けるようにする。
+
+        pN/check-behavior/driver.c       検査用の main()（ふつうは参照解答の main()）
+        pN/check-behavior/out/ in/       任意。**無ければ問題の `in/` `out/` を使う**
+
+    - ディレクトリ名の `check-` より後ろが観点の `code` で、その観点だけにあたる。
+    - **通った件数の割合を点にする**（`scoring: ratio`）。関数の動作は入出力と同じく
+      件数で測れるので、1 件の違いで観点全体を 0 にしない。
+    - `out/` を省くと、正しさの観点と**同じ入出力**で関数を確かめる。参照解答の
+      `main()` から学習者の関数を呼べば、期待出力は問題の `out/` そのものになる
+      ── 同じものを 2 か所に置くと、片方だけ直してずれる。
     """
-    check_dir = problem_dir / FUNCTION_CHECK_DIR
-    if not check_dir.is_dir():
-        return ()
+    cases: list[TestCase] = []
+    plain = problem_dir / FUNCTION_CHECK_DIR
+    if plain.is_dir():
+        cases += _function_checks_in(plain, name_prefix="function", payload_extra={})
+    named = sorted(
+        path for path in problem_dir.glob(FUNCTION_CHECK_NAMED_PREFIX + "*") if path.is_dir()
+    )
+    for check_dir in named:
+        code = check_dir.name[len(FUNCTION_CHECK_NAMED_PREFIX) :]
+        if not code:
+            raise ImportError_(f"{check_dir.name}/ needs a criterion code after the dash")
+        cases += _function_checks_in(
+            check_dir,
+            name_prefix=code,
+            payload_extra={
+                FUNCTION_CHECK_CRITERION_KEY: code,
+                FUNCTION_CHECK_SCORING_KEY: FUNCTION_CHECK_SCORING_RATIO,
+            },
+            fallback=problem_dir,
+        )
+    return tuple(cases)
+
+
+def _function_checks_in(
+    check_dir: Path,
+    *,
+    name_prefix: str,
+    payload_extra: dict[str, str],
+    fallback: Path | None = None,
+) -> list[TestCase]:
+    """1 つの検査ディレクトリの `driver.c` と入出力を TestCase にする。
+
+    `fallback` を渡したときだけ、`out/` が無ければその問題の `in/` `out/` を使う。
+    """
     driver_path = check_dir / FUNCTION_CHECK_DRIVER
     out_dir = check_dir / "out"
     outputs = sorted(out_dir.glob("output*.txt")) if out_dir.is_dir() else []
-    if not driver_path.is_file() or not outputs:
-        raise ImportError_(
-            f"{FUNCTION_CHECK_DIR}/ needs both {FUNCTION_CHECK_DRIVER} and out/outputN.txt"
-        )
-    driver = driver_path.read_text(encoding="utf-8")
-    cases: list[TestCase] = []
-    for output_path in outputs:
-        match = re.fullmatch(r"output(?P<index>\d+)\.txt", output_path.name)
-        if match is None:
-            continue
-        index = match.group("index")
-        input_path = check_dir / "in" / f"input{index}.txt"
-        cases.append(
-            TestCase(
-                name=f"function{index}",
-                evaluator_id=FUNCTION_CHECK_EVALUATOR,
-                payload={
-                    "input": input_path.read_text(encoding="utf-8") if input_path.is_file() else "",
-                    "expected": output_path.read_text(encoding="utf-8"),
-                    FUNCTION_CHECK_DRIVER_KEY: driver,
-                },
-                hidden=True,
-                weight=1.0,
+    pairs: list[tuple[str, str, str]] = []
+    if not outputs and fallback is not None:
+        if not driver_path.is_file():
+            raise ImportError_(f"{check_dir.name}/ needs {FUNCTION_CHECK_DRIVER}")
+        io_cases = collect_test_cases(fallback)
+        if not io_cases:
+            raise ImportError_(
+                f"{check_dir.name}/ has no out/ and the problem has no in/ out/ to reuse"
             )
+        pairs = [
+            (
+                case.name.removeprefix("case"),
+                str(case.payload["input"]),
+                str(case.payload["expected"]),
+            )
+            for case in io_cases
+        ]
+    else:
+        if not driver_path.is_file() or not outputs:
+            raise ImportError_(
+                f"{check_dir.name}/ needs both {FUNCTION_CHECK_DRIVER} and out/outputN.txt"
+            )
+        for output_path in outputs:
+            match = re.fullmatch(r"output(?P<index>\d+)\.txt", output_path.name)
+            if match is None:
+                continue
+            index = match.group("index")
+            input_path = check_dir / "in" / f"input{index}.txt"
+            given = input_path.read_text(encoding="utf-8") if input_path.is_file() else ""
+            pairs.append((index, given, output_path.read_text(encoding="utf-8")))
+    driver = driver_path.read_text(encoding="utf-8")
+    return [
+        TestCase(
+            name=f"{name_prefix}{index}",
+            evaluator_id=FUNCTION_CHECK_EVALUATOR,
+            payload={
+                "input": given,
+                "expected": expected,
+                FUNCTION_CHECK_DRIVER_KEY: driver,
+                **payload_extra,
+            },
+            hidden=True,
+            weight=1.0,
         )
-    return tuple(cases)
+        for index, given, expected in pairs
+    ]
 
 
 # 参照解答として扱う拡張子。科目によって言語が違う（prog2 は C、
