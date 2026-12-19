@@ -44,6 +44,7 @@ from aijudge_core import (
     EvaluatorKind,
     EvaluatorStatus,
     Evidence,
+    RubricCriterion,
     TestCase,
     WholeSpan,
     new_id,
@@ -72,6 +73,7 @@ EVALUATOR_ID = "code_test_runner"
 # 言語の扱い方は `aijudge_toolchain` にある（伴走プロセスの評価器と共有する）。
 # ここから再輸出するのは、既存の import 経路を壊さないため。
 __all__ = [
+    "CRITERION_KEY",
     "DEFAULT_CASE_TIMEOUT_SECONDS",
     "DEFAULT_COMPILE_TIMEOUT_SECONDS",
     "DRIVER_KEY",
@@ -85,6 +87,8 @@ __all__ = [
     "LANGUAGES",
     "OPTION_CASE_TIMEOUT",
     "OPTION_COMPILE_TIMEOUT",
+    "SCORING_KEY",
+    "SCORING_RATIO",
     "CFunctionCheck",
     "CodeTestRunner",
     "Language",
@@ -763,9 +767,45 @@ def _function_check_rationale(failed: list[dict[str, object]]) -> str:
     return head + "関数の結果が期待と違いました。"
 
 
+def _is_partial(cases: list[TestCase]) -> bool:
+    """この観点の検査が部分点（通った割合）を付けるか。"""
+    return any(case.payload.get(SCORING_KEY) == SCORING_RATIO for case in cases)
+
+
+def _case_weight(case: dict[str, object]) -> float:
+    """検査の結果に残したケースの重み（無ければ 1）。"""
+    weight = case.get("weight")
+    return float(weight) if isinstance(weight, int | float) and weight > 0 else 1.0
+
+
+def _function_check_score(results: list[dict[str, object]], *, partial: bool) -> tuple[float, str]:
+    """検査の結果を、観点の達成率と理由にする。
+
+    全か無かなら 1 件でも落ちれば 0。部分点なら通った重みの割合 ── ただし 1 件も
+    通らなければ、落ちた理由（関数が無い・型が違う）をそのまま言う。
+    """
+    failed = [case for case in results if not case["passed"]]
+    if not failed:
+        return 1.0, f"指定された関数の検査 {len(results)} 件に通りました。"
+    total = sum(_case_weight(case) for case in results)
+    passed = sum(_case_weight(case) for case in results if case["passed"])
+    if not partial or passed == 0:
+        return 0.0, _function_check_rationale(failed)
+    count = len(results) - len(failed)
+    return (
+        passed / total,
+        f"指定された関数の検査 {len(results)} 件中 {count} 件に通りました。",
+    )
+
+
 FUNCTION_CHECK_ID = "c_function_check"
 #: 検査用のソース（`main()` を含む）を持つ `payload` のキー。
 DRIVER_KEY = "driver"
+#: 検査がどの観点にあたるか（観点の `code`）。無ければ評価器を名指しした最初の観点。
+CRITERION_KEY = "criterion"
+#: 点の付け方。`SCORING_RATIO` なら通った件数の割合、無ければ全か無か。
+SCORING_KEY = "scoring"
+SCORING_RATIO = "ratio"
 
 
 class CFunctionCheck(CodeTestRunner):
@@ -781,6 +821,14 @@ class CFunctionCheck(CodeTestRunner):
       関数があるかどうかを問う観点で、AND の先頭に置けば「関数が無ければ
       0 点」（2025 年度の扱い）になる。
     - 提出がそもそもコンパイルできなければ 0%（正しさの観点と同じ扱い）。
+
+    ## 観点を分ける（2026-12-20）
+
+    検査の `payload` の `criterion`（観点の `code`）で、**この評価器を名指しした
+    観点を複数持てる**。「関数を定義しているか」（全か無か）と「関数の動作が
+    正しいか」（部分点）を別々に配点するため ── 動作まで全か無かにすると、
+    1 件の違いで AND の後ろの観点もすべて 0 点になる。`scoring: ratio` の検査は、
+    通った件数（重み）の割合を点にする。名指しの無い検査は最初の観点にあたる。
     """
 
     evaluator_id = FUNCTION_CHECK_ID
@@ -789,8 +837,8 @@ class CFunctionCheck(CodeTestRunner):
     test_case_shape = "function"
 
     def evaluate(self, request: EvaluationRequest) -> EvaluationOutcome:
-        criterion = self._target_criterion(request)
-        if criterion is None:
+        targets = self._target_criteria(request)
+        if not targets:
             return EvaluationOutcome(
                 status=EvaluatorStatus.SKIPPED,
                 raw_output={"reason": "no criterion is assigned to this evaluator"},
@@ -801,6 +849,19 @@ class CFunctionCheck(CodeTestRunner):
                 status=EvaluatorStatus.SKIPPED,
                 raw_output={"reason": "no function checks"},
             )
+        by_code = {criterion.code: criterion for criterion in targets}
+        groups: dict[str, list[TestCase]] = {}
+        for case in request.test_cases:
+            code = str(case.payload.get(CRITERION_KEY) or targets[0].code)
+            if code not in by_code:
+                # 名指しした観点が無い。黙って外すと、書いた検査が効かないまま
+                # 採点される（課題の取り込みでも断っている）。
+                return EvaluationOutcome(
+                    status=EvaluatorStatus.FAILED,
+                    error=f"function check {case.name} names criterion {code!r}, "
+                    f"which is not assigned to {FUNCTION_CHECK_ID}",
+                )
+            groups.setdefault(code, []).append(case)
         source_id, source = self._source(request)
         if source is None or source_id is None:
             return EvaluationOutcome(
@@ -834,6 +895,7 @@ class CFunctionCheck(CodeTestRunner):
                 ),
             )
         )
+        checked: dict[str, list[dict[str, object]]] = {}
         try:
             sandbox = self._resolve_sandbox(request.options)
             with sandbox.workspace() as workspace:
@@ -842,31 +904,36 @@ class CFunctionCheck(CodeTestRunner):
                 workspace.write(language.source_name, source)
                 compiled = self._compile(workspace, language, compile_limits)
                 if compiled is not None and not compiled.ok:
-                    return self._compile_failure(request, criterion, source_id, compiled)
-                checked = self._run_checks(
-                    list(request.test_cases),
-                    source,
-                    workspace,
-                    language,
-                    compile_limits,
-                    case_limits,
-                )
+                    failures = [
+                        self._compile_failure(request, by_code[code], source_id, compiled)
+                        for code in groups
+                    ]
+                    return EvaluationOutcome(
+                        status=EvaluatorStatus.OK,
+                        scores=tuple(score for outcome in failures for score in outcome.scores),
+                        raw_output=failures[0].raw_output,
+                    )
+                for code, group in groups.items():
+                    checked[code] = self._run_checks(
+                        group,
+                        source,
+                        workspace,
+                        language,
+                        compile_limits,
+                        case_limits,
+                    )
         except SandboxError as exc:
             return EvaluationOutcome(
                 status=EvaluatorStatus.FAILED,
                 error=f"cannot execute the submission safely: {exc}",
             )
 
-        failed = [case for case in checked if not case["passed"]]
-        ratio = 0.0 if failed else 1.0
-        rationale = (
-            _function_check_rationale(failed)
-            if failed
-            else f"指定された関数の検査 {len(checked)} 件に通りました。"
-        )
-        return EvaluationOutcome(
-            status=EvaluatorStatus.OK,
-            scores=(
+        scores = []
+        cases: list[dict[str, object]] = []
+        for code, results in checked.items():
+            criterion = by_code[code]
+            ratio, rationale = _function_check_score(results, partial=_is_partial(groups[code]))
+            scores.append(
                 self._score(
                     criterion_id=criterion.id,
                     weight=criterion.weight,
@@ -876,23 +943,26 @@ class CFunctionCheck(CodeTestRunner):
                     content_hash=self._content_hash(request, source_id),
                     rationale=rationale,
                     note=None,
-                ),
-            ),
+                )
+            )
+            cases += [{**entry, "criterion": code} for entry in results]
+        return EvaluationOutcome(
+            status=EvaluatorStatus.OK,
+            scores=tuple(scores),
             raw_output={
-                "cases": checked,
+                "cases": cases,
                 "sandbox": sandbox.name,
                 "isolation": sandbox.isolation.value,
             },
         )
 
-    def _target_criterion(self, request: EvaluationRequest):
-        """観点が名指ししたときだけ担当する。
+    def _target_criteria(self, request: EvaluationRequest) -> list[RubricCriterion]:
+        """観点が名指ししたときだけ担当する（並びは評価順）。
 
         **未割当の観点を拾わない。** 拾うと、関数の検査を持たない課題で
         正しさの観点を横取りしうる。
         """
-        explicit = [c for c in request.task_version.criteria if c.evaluator_id == self.evaluator_id]
-        return explicit[0] if explicit else None
+        return [c for c in request.task_version.criteria if c.evaluator_id == self.evaluator_id]
 
     def _run_checks(
         self,

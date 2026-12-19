@@ -151,3 +151,66 @@ def test_a_criterion_the_course_does_not_run_is_refused_before_saving(
             authored_by=AUTHOR,
             revise=True,
         )
+
+
+# --- 観点を名指しした検査（`check-<観点の code>/`・2026-12-20） ------------------
+
+BEHAVIOR = """
+      - code: behavior
+        title: 関数の動作
+        description: 参照解答の main() から呼んで正しく動くか。
+        weight: 0.4
+        evaluator: c_function_check
+        levels:
+          - {level: 0, label: 未達, descriptor: 動かない, score_ratio: 0.0}
+          - {level: 1, label: 達成, descriptor: 動く, score_ratio: 1.0}
+"""
+REFERENCE_MAIN = (
+    "#include <stdio.h>\n\nint sqsum(int n);\n\n"
+    'int main(void)\n{\n    int n;\n    scanf("%d", &n);\n    printf("%d\\n", sqsum(n));\n'
+    "    return 0;\n}\n"
+)
+
+
+def _with_behavior_dir(root: Path, criteria: str) -> Path:
+    path = _write(root, criteria)
+    behavior = root / "ex10" / "p2" / "check-behavior"
+    behavior.mkdir()
+    (behavior / "driver.c").write_text(REFERENCE_MAIN, encoding="utf-8")
+    return path
+
+
+def test_a_named_check_dir_reuses_the_io_cases_and_scores_by_ratio(tmp_path: Path) -> None:
+    """`out/` の無い `check-behavior/` は、問題の `in/` `out/` で関数の動作を確かめる。"""
+    path = _with_behavior_dir(tmp_path, FUNCTION + BEHAVIOR + CORRECTNESS.format(weight=0.5))
+    (task,) = load_course_definition(path).tasks
+
+    io, check, behavior = task.test_cases
+    assert check.name == "function1" and "criterion" not in check.payload
+    assert behavior.name == "behavior1" and behavior.evaluator == CHECK
+    assert behavior.payload == {
+        "input": io.input,
+        "expected": io.expected,
+        "driver": REFERENCE_MAIN,
+        "criterion": "behavior",
+        "scoring": "ratio",
+    }
+
+
+def test_a_named_check_dir_with_its_own_cases_uses_them(tmp_path: Path) -> None:
+    path = _with_behavior_dir(tmp_path, FUNCTION + BEHAVIOR + CORRECTNESS.format(weight=0.5))
+    behavior = tmp_path / "ex10" / "p2" / "check-behavior"
+    (behavior / "in").mkdir()
+    (behavior / "out").mkdir()
+    (behavior / "in" / "input1.txt").write_text("3\n", encoding="utf-8")
+    (behavior / "out" / "output1.txt").write_text("14\n", encoding="utf-8")
+    (task,) = load_course_definition(path).tasks
+
+    *_, named = task.test_cases
+    assert (named.payload["input"], named.payload["expected"]) == ("3\n", "14\n")
+
+
+def test_a_named_check_dir_without_its_criterion_is_refused(tmp_path: Path) -> None:
+    path = _with_behavior_dir(tmp_path, FUNCTION + CORRECTNESS.format(weight=0.9))
+    with pytest.raises(AdminError, match="check-behavior"):
+        load_course_definition(path)

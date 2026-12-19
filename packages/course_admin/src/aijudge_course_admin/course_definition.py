@@ -52,7 +52,9 @@
 `problem_dir` を書いた課題は、`desc.md` を問題文、`in/` `out/` をテスト
 ケース、`<name>.c` / `.py` を参照解答として読む（`importers/sharif_judge`
 と同じ規則）。`check/`（`driver.c` と `out/`）があれば関数の検査として
-`c_function_check` あてに読む（2026-10-11・観点の名指しが要る）。
+`c_function_check` あてに読む（2026-10-11・観点の名指しが要る）。`check-<観点の code>/`
+はその観点だけにあたる検査で、通った割合を点にする（`out/` が無ければ問題の
+`in/` `out/` を使う。2026-12-20）。
 `key` `unit` `position` `session` はディレクトリ名から決まる。
 YAML に同じフィールドがあればそちらが勝つ。**既存の課題ディレクトリを
 そのまま使えること**が、この定義形式を移行元と同じ木に置ける条件である。
@@ -397,16 +399,34 @@ def _function_checks(raw: dict[str, Any], problem_dir: Path) -> list[dict[str, A
     if not checks:
         return []
     declared = raw.get("criteria") or []
-    if not any(
-        isinstance(item, dict) and item.get("evaluator") == sharif_judge.FUNCTION_CHECK_EVALUATOR
+    function_codes = [
+        str(item.get("code"))
         for item in declared
-    ):
+        if isinstance(item, dict) and item.get("evaluator") == sharif_judge.FUNCTION_CHECK_EVALUATOR
+    ]
+    if not function_codes:
         raise AdminError(
             f"{problem_dir} には {sharif_judge.FUNCTION_CHECK_DIR}/ がありますが、課題 "
             f"{raw.get('key', '?')} の観点がどれも {sharif_judge.FUNCTION_CHECK_EVALUATOR} を"
             f"指していません。関数の観点に evaluator: {sharif_judge.FUNCTION_CHECK_EVALUATOR} を"
             "書いてください"
         )
+    # **名指しした観点が無い・関数の観点でない検査は断る。** 評価器は知らない観点の
+    # 検査を採点できず、黙って外すと書いた検査が効かない課題ができる。
+    named = sorted(
+        {
+            str(case.payload[sharif_judge.FUNCTION_CHECK_CRITERION_KEY])
+            for case in checks
+            if sharif_judge.FUNCTION_CHECK_CRITERION_KEY in case.payload
+        }
+    )
+    for code in named:
+        if code not in function_codes:
+            raise AdminError(
+                f"{problem_dir} の {sharif_judge.FUNCTION_CHECK_NAMED_PREFIX}{code}/ は"
+                f"観点 {code} にあたりますが、課題 {raw.get('key', '?')} に evaluator: "
+                f"{sharif_judge.FUNCTION_CHECK_EVALUATOR} の観点 {code} がありません"
+            )
     return [
         {
             "name": case.name,
