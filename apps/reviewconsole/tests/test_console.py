@@ -1928,3 +1928,77 @@ def test_attempts_are_counted_through_versions_in_the_console(world: World) -> N
     page = world.client.get(f"/review/{second.submission.id}/reveal").text
     assert "提出 2 回目" in page
     assert "提出 1 回目" in world.client.get(f"/review/{first.submission.id}/reveal").text
+
+
+@needs_c_compiler
+def test_a_regrade_on_a_version_with_more_levels_lists_in_the_console(world: World) -> None:
+    """**一覧の点は採点が使った版の観点で読む**（2026-12-21）。
+
+    段階を増やした版で前の版への提出を採点し直すと、採点には前の版に無い
+    段階が付く。提出の版で読むと、教員が直した提出で `KeyError` になり、
+    提出一覧ごと 500 になった。
+    """
+    from datetime import UTC, datetime
+
+    from aijudge_core import HumanReview, RubricLevel
+    from aijudge_core.ids import GradingRunId, HumanReviewId, TaskVersionId, new_id
+
+    instructor, accepted = _instructor_and_submission(world)
+    world.worker.run_until_empty()
+    with world.database.unit_of_work() as uow:
+        run = uow.runs.latest_for(accepted.submission.id)
+    assert run is not None
+
+    base = world.task_version
+    correctness = next(c for c in base.criteria if c.code == "correctness")
+    readability = next(c for c in base.criteria if c.code == "readability")
+    added = max(level.level for level in correctness.levels) + 1
+    # 前の版の段階は割合を半分にし、満点の段階を 1 つ足す。
+    finer = correctness.model_copy(
+        update={
+            "levels": (
+                *(
+                    level.model_copy(update={"score_ratio": level.score_ratio / 2})
+                    for level in correctness.levels
+                ),
+                RubricLevel(level=added, label="達成", descriptor="満たす", score_ratio=1.0),
+            )
+        }
+    )
+    revised = base.model_copy(
+        update={
+            "id": TaskVersionId(new_id("tsv")),
+            "version": base.version + 1,
+            "criteria": tuple(finer if c.id == correctness.id else c for c in base.criteria),
+        }
+    )
+    regraded = run.model_copy(
+        update={
+            "id": GradingRunId(new_id("grn")),
+            "context": run.context.model_copy(update={"task_version_id": revised.id}),
+            "criterion_scores": tuple(
+                score.model_copy(update={"level": added, "score_ratio": 1.0})
+                if score.criterion_id == correctness.id
+                else score
+                for score in run.criterion_scores
+            ),
+            "created_at": datetime.now(UTC),
+        }
+    )
+    with world.database.unit_of_work() as uow:
+        uow.tasks.save_version(revised)
+        uow.runs.save(regraded)
+        uow.reviews.save_review(
+            HumanReview(
+                id=HumanReviewId(new_id("hrv")),
+                grading_run_id=regraded.id,
+                grader_id=instructor.user_id,
+                adjusted_levels={readability.id: 0},
+                comment="変数名が役割を表しておらず、読み手が追えないため下げました。",
+                reviewed_at=datetime.now(UTC),
+            )
+        )
+        uow.commit()
+
+    response = world.client.get(f"/courses/{COURSE}/submissions")
+    assert response.status_code == 200

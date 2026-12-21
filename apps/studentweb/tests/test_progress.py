@@ -29,6 +29,7 @@ from aijudge_core import (
     FinalizationSource,
     GradingContext,
     GradingRun,
+    HumanReview,
     LineSpan,
     Provenance,
     Routing,
@@ -48,6 +49,7 @@ from aijudge_core.ids import (
     EvaluatorResultId,
     FinalizationId,
     GradingRunId,
+    HumanReviewId,
     SubmissionId,
     TaskId,
     TaskVersionId,
@@ -164,15 +166,26 @@ class World:
             uow.commit()
         return submission
 
-    def grade(self, submission: Submission, *, ratio: float, complete: bool = True) -> GradingRun:
-        """採点を 1 件置く。`complete=False` なら AI 観点が採点できなかった採点。"""
+    def grade(
+        self,
+        submission: Submission,
+        *,
+        ratio: float,
+        complete: bool = True,
+        run_version: TaskVersionId = VERSION,
+        top_level: int = 3,
+    ) -> GradingRun:
+        """採点を 1 件置く。`complete=False` なら AI 観点が採点できなかった採点。
+
+        `run_version` は採点が使った版（採点し直しでは提出の版と違う）。
+        """
         scores = [
             CriterionScore(
                 id=CriterionScoreId(new_id("cs")),
                 criterion_id=CORRECTNESS,
                 evaluator_result_id=EvaluatorResultId(new_id("evr")),
                 kind=EvaluatorKind.DETERMINISTIC,
-                level=3 if ratio > 0 else 0,
+                level=top_level if ratio > 0 else 0,
                 score_ratio=ratio,
                 weight=1.0 if not complete else 0.7,
                 confidence=1.0,
@@ -208,7 +221,7 @@ class World:
             id=GradingRunId(new_id("grn")),
             submission_id=submission.id,
             context=GradingContext(
-                task_version_id=VERSION,
+                task_version_id=run_version,
                 subject_profile="cs_lang_c_intro",
                 rubric_version="v1",
                 input_hash=f"sha256:{submission.attempt}",
@@ -417,3 +430,53 @@ def test_an_earlier_version_counts_and_can_be_adopted(course, task, version) -> 
     assert [a.number for a in progress.attempts] == [1, 2]
     assert [a.earlier_version for a in progress.attempts] == [True, False]
     assert progress.adopted is not None and progress.adopted.submission.id == before.id
+
+
+def test_a_regrade_on_a_version_with_more_levels_is_read_with_that_version(
+    course, task, version
+) -> None:
+    """**点は採点が使った版の観点で読む**（2026-12-21）。
+
+    課題を訂正して段階を増やし、前の版への提出を新しい版で採点し直すと、
+    採点には前の版に無い段階が付く。提出が指す版で読むと、教員が確認した
+    提出（段階を引き直す）で `KeyError` になり、課題一覧ごと開けなくなった。
+    """
+    world = World()
+    world.uow.tasks.save_version(version)
+    submission = world.submit(1, at=NOW - timedelta(hours=3))
+
+    finer = version.criteria[0].model_copy(
+        update={
+            "levels": (
+                RubricLevel(level=0, label="不可", descriptor="満たさない", score_ratio=0.0),
+                RubricLevel(level=3, label="一部", descriptor="一部を満たす", score_ratio=0.5),
+                RubricLevel(level=5, label="達成", descriptor="満たす", score_ratio=1.0),
+            )
+        }
+    )
+    revised = version.model_copy(
+        update={
+            "id": TaskVersionId("tsv_" + "7" * 32),
+            "version": 2,
+            "criteria": (finer, version.criteria[1]),
+        }
+    )
+    world.uow.tasks.save_version(revised)
+    run = world.grade(submission, ratio=1.0, run_version=revised.id, top_level=5)
+    with world.uow as uow:
+        uow.reviews.save_review(
+            HumanReview(
+                id=HumanReviewId(new_id("hrv")),
+                grading_run_id=run.id,
+                grader_id=UserId("usr_" + "9" * 32),
+                # 別の観点を直す。直さなかった観点は採点の段階を引き直す。
+                adjusted_levels={READABILITY: 0},
+                comment="本文を読みました。読みやすさを直しました。",
+                reviewed_at=NOW,
+            )
+        )
+        uow.commit()
+
+    progress = world.progress(course, task, revised)
+    assert progress is not None and progress.count == 1
+    assert progress.best_points == pytest.approx(70.0)

@@ -250,6 +250,10 @@ def load_progress(
     # 配点（`effective_max_score` は版の履歴で決まる）にも要る。
     history = uow.tasks.versions_for_tasks(current)
     earlier = {version.id: version for version in history if version.id not in wanted}
+    # 版 ID → 版。採点し直しの run は提出より新しい版を指すことがあるので、
+    # 点はその版の観点で読む（下の build_result_view）。
+    every_version = {version.id: version for version in history}
+    every_version.update({version.id: version for _, version in rows})
     max_points = max_scores_by_version([*history, *(version for _, version in rows)])
     pointed = {version.task_id for version in history if version.points_declared}
     pointed |= {version.task_id for _, version in rows if version.points_declared}
@@ -290,9 +294,11 @@ def load_progress(
             if run is None
             else build_result_view(
                 run,
-                # **提出が指す版**で見せる。点はその版の観点で付いている ──
-                # いまの版の観点で読むと、観点の数や重みが違えば保留の判定まで狂う。
-                own,
+                # **その採点が使った版**で見せる。点はその版の観点で付いている ──
+                # 提出が指す版で読むと、課題を訂正して採点し直した提出（#43）で
+                # 段階が見つからずに落ちる。いまの版で読むと、観点の数や重みが
+                # 違えば保留の判定まで狂う。
+                every_version.get(run.context.task_version_id, own),
                 None if decision is None else decision.review,
                 request=None if decision is None else decision.request,
                 finalization=None if decision is None else decision.finalization,
