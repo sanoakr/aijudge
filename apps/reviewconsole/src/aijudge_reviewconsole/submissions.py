@@ -699,6 +699,8 @@ def load_rows(
         if candidate.provenance.review_state is ReviewState.APPROVED:
             key = str(candidate.task_id)
             current[key] = max(current.get(key, 0), candidate.version)
+        # 採点し直しの run が指す版を点の計算に使う（下の `final_score`）。
+        versions.setdefault(str(candidate.id), candidate)
 
     rows: list[Row] = []
     for submission in submissions:
@@ -735,7 +737,9 @@ def load_rows(
                 score=(
                     None
                     if run is None or score_withheld(run, review)
-                    else final_score(run, version, review).final
+                    else final_score(
+                        run, _scoring_version(run, version, versions, uow), review
+                    ).final
                 ),
                 withheld=run is not None and score_withheld(run, review),
                 finalized_by=_finalized_by(finalization, review),
@@ -756,6 +760,30 @@ def load_rows(
         paging = Page(number=number, total=len(rows))
         rows = rows[(number - 1) * paging.size : number * paging.size]
     return Listing(rows=rows, truncated=truncated, limit=LISTING_LIMIT, page=paging)
+
+
+def _scoring_version(
+    run: GradingRun,
+    version: TaskVersion,
+    versions: dict[str, TaskVersion],
+    uow: object,
+) -> TaskVersion:
+    """点を読む版。**その採点が使った版**（`run.context.task_version_id`）。
+
+    課題を訂正して採点し直すと、採点は提出が指す版より新しい版で付く（#43）。
+    提出の版で読むと、増えた段階が見つからずに一覧ごと落ちる。版が引けない
+    ときだけ提出の版で読む。
+    """
+    key = str(run.context.task_version_id)
+    if key == str(version.id):
+        return version
+    scoring = versions.get(key)
+    if scoring is None:
+        scoring = uow.tasks.get_version(run.context.task_version_id)  # type: ignore[attr-defined]
+        if scoring is None:
+            return version
+        versions[key] = scoring
+    return scoring
 
 
 def _task_ids(uow: object, course: Course, filters: Filters) -> list[object] | None:
