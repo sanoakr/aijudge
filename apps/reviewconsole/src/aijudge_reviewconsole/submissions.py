@@ -17,6 +17,7 @@ p2 はどのくらい通っているか」を見たいことは常にあり、�
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -42,7 +43,7 @@ from aijudge_core import (
 from aijudge_core.ids import SubmissionId, TaskVersionId
 from aijudge_submission.protocols import ScoredRow
 
-from .overview import unit_key
+from .overview import UnitGroup, unit_key
 
 # 分布の階級。0-9, 10-19, …, 100 の 11 本。**100% は独立させる** ──
 # 満点かどうかは教員が最初に見るところで、90 台に混ぜると読めない。
@@ -393,6 +394,97 @@ def _counted(
 
     counted = [row for row in counted if filters.matches_scored(row, adopted=is_adopted(row))]
     return counted, trials
+
+
+@dataclass(frozen=True)
+class CountBar:
+    """提出数の棒 1 本。問題セット 1 つか、問題 1 つ。"""
+
+    label: str
+    #: 延べの提出数（棒の全長）。
+    count: int
+    #: 出し直しを除いた数。**学習者 × 問題で 1 件**なので、棒が問題なら提出した
+    #: 学生の数、問題セットならその中の問題ぶんの合計になる。
+    first: int
+    #: 1 件でも出した学生の実人数。棒が問題なら `first` と同じ。
+    learners: int
+
+    @property
+    def repeats(self) -> int:
+        """出し直しの件数（積み上げの 2 段目）。"""
+        return self.count - self.first
+
+
+@dataclass(frozen=True)
+class SubmissionCounts:
+    """提出数の図（2026-12-24）。**単位は絞り込みで決まる。**
+
+    問題セットで絞っていなければ棒 1 本が問題セット、絞っていればその中の
+    問題になる。全課題を並べると学期末には 100 本を超えて読めない。
+    """
+
+    bars: tuple[CountBar, ...] = ()
+    #: 棒 1 本が問題か（偽なら問題セット）。
+    by_task: bool = False
+    total: int = 0
+
+    @property
+    def peak(self) -> int:
+        return max((bar.count for bar in self.bars), default=0)
+
+
+def submission_counts_for(
+    rows: tuple[ScoredRow, ...],
+    filters: Filters,
+    units: tuple[UnitGroup, ...],
+    *,
+    count_trials: bool = False,
+) -> SubmissionCounts:
+    """問題セットごと・問題ごとの提出数。数える行は得点の分布と同じ（`_counted`）。
+
+    **学生の数と延べの数を積み上げる。** 棒の全長は延べで、採点待ちも数える
+    （分布の「該当 N 件」と棒の合計が一致する）。1 段目は学習者 × 問題で 1 件 ──
+    採点が済んでいれば「最高得点だけ」と同じ数え方だが、**点からは決めない**。点で
+    選ぶと、採点開始を待つ試験の最中に、提出した学生が 0 人に見える。
+
+    **0 件の棒も出す** ── 誰も出していない問題は、この図でいちばん見たいもの
+    である。ただし学生にまだ公開していない問題セットの 0 件は当たり前なので省く。
+
+    問題 1 つに絞ったときは空を返す。棒が 1 本では比べるものが無く、件数は
+    分布の「該当 N 件」に出ている。
+    """
+    if filters.task:
+        return SubmissionCounts(by_task=True)
+    counted, _trials = _counted(rows, filters, count_trials=count_trials)
+    per_task = Counter(str(row.task_id) for row in counted)
+    who: dict[str, set[str]] = {}
+    for row in counted:
+        who.setdefault(str(row.task_id), set()).add(str(row.learner_id))
+
+    def bar(label: str, tasks: list[Task]) -> CountBar:
+        people = [who.get(str(task.id), set()) for task in tasks]
+        return CountBar(
+            label=label,
+            count=sum(per_task[str(task.id)] for task in tasks),
+            first=sum(len(group) for group in people),
+            learners=len(set().union(*people)),
+        )
+
+    if filters.unit:
+        bars = [
+            bar(task.title, [task])
+            for group in units
+            if group.key == filters.unit
+            for task, _version in group.tasks
+        ]
+    else:
+        bars = [
+            built
+            for group in units
+            if (built := bar(group.unit or group.label, [task for task, _ in group.tasks])).count
+            or group.visibility == "learners"
+        ]
+    return SubmissionCounts(bars=tuple(bars), by_task=bool(filters.unit), total=len(counted))
 
 
 #: 推移の棒を 1 時間ごとにする範囲（2026-10-22）。**公開と締切が分からないときだけ
@@ -1002,10 +1094,12 @@ def summarize(rows: list[Row]) -> dict[str, object]:
 __all__ = [
     "BUCKETS",
     "STATE_LABELS",
+    "CountBar",
     "Distribution",
     "Filters",
     "Row",
     "ScoredRow",
+    "SubmissionCounts",
     "TimeBin",
     "Timeline",
     "adopted_ids",
@@ -1015,6 +1109,7 @@ __all__ = [
     "load_rows",
     "load_scored",
     "newest_first",
+    "submission_counts_for",
     "summarize",
     "timeline_for",
 ]

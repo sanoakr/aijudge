@@ -153,6 +153,7 @@ from .submissions import (
     distribution_for,
     load_rows,
     load_scored,
+    submission_counts_for,
     timeline_for,
 )
 from .urls import RedirectResponse, prefixed, root_prefix
@@ -1242,6 +1243,13 @@ def create_app(console: Console, *, min_sample_size: int = 30) -> FastAPI:
                 "chart": distribution_for(
                     scored,
                     filters,
+                    count_trials=_is_demo_course(course.id) and not filters.role,
+                ),
+                # 問題セットごと（絞っていれば問題ごと）の提出数（2026-12-24）。
+                "submission_counts": submission_counts_for(
+                    scored,
+                    filters,
+                    units,
                     count_trials=_is_demo_course(course.id) and not filters.role,
                 ),
                 # **いつ提出されたか**（2026-10-22）。数える行は得点の分布と同じ
