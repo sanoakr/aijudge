@@ -91,3 +91,57 @@ def test_a_role_other_than_learner_leaves_the_distribution_empty() -> None:
     )
     assert distribution_for(rows, Filters(role=Role.LEARNER.value)).scored == 1
     assert distribution_for(rows, Filters(role=Role.INSTRUCTOR.value)).scored == 0
+
+
+def _attempt(attempt: int, ratio: float, *, version: str = "1"):
+    from aijudge_core.ids import TaskVersionId
+    from aijudge_submission.protocols import ScoredRow
+
+    return ScoredRow(
+        submission_id=SubmissionId(f"sub_{attempt:032d}"),
+        learner_id=UserId("usr_" + "1" * 32),
+        task_id=TASK,
+        final_ratio=ratio,
+        is_trial=False,
+        submitted_at=NOW + timedelta(minutes=attempt),
+        attempt=attempt,
+        graded=True,
+        task_version_id=TaskVersionId("tvr_" + version * 32),
+    )
+
+
+def test_the_same_best_score_twice_is_one_adopted_submission() -> None:
+    """同じ最高点を 2 回出しても、採用は 1 件（3 つの図とも）。"""
+    from aijudge_reviewconsole.submissions import (
+        Filters,
+        distribution_for,
+        submission_counts_for,
+        timeline_for,
+    )
+
+    rows = (_attempt(1, 1.0), _attempt(2, 1.0), _attempt(3, 0.5))
+    adopted = Filters(adopted=True)
+    chart = distribution_for(rows, adopted)
+    assert (chart.total, chart.scored, chart.counts[-1]) == (1, 1, 1)
+    assert timeline_for(rows, adopted).total == 1
+    assert submission_counts_for(rows, adopted, ()).total == 1
+    assert distribution_for(rows, Filters()).total == 3
+
+
+def test_the_distribution_follows_the_adoption_rule_of_the_grades() -> None:
+    """最終の提出を採る課題と、版で配点が違う課題でも、成績と同じ提出を描く。"""
+    from aijudge_core.ids import TaskVersionId
+    from aijudge_reviewconsole.submissions import AdoptionRule, Filters, distribution_for
+
+    adopted = Filters(adopted=True)
+    final = AdoptionRule(final_only={str(TASK)})
+    chart = distribution_for((_attempt(1, 1.0), _attempt(2, 0.5)), adopted, adoption=final)
+    assert (chart.total, chart.counts[5], chart.counts[-1]) == (1, 1, 0)
+
+    # 40 点満点の 100%（40 点）より、50 点満点の 90%（45 点）を採る。
+    points = AdoptionRule(
+        max_scores={TaskVersionId("tvr_" + "1" * 32): 40, TaskVersionId("tvr_" + "2" * 32): 50}
+    )
+    rows = (_attempt(1, 1.0), _attempt(2, 0.9, version="2"))
+    chart = distribution_for(rows, adopted, adoption=points)
+    assert (chart.total, chart.counts[9], chart.counts[-1]) == (1, 1, 0)

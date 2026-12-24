@@ -9,9 +9,10 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
-from test_console import COURSE, World, _instructor_and_submission, needs_c_compiler
+from test_console import COURSE, EXAMPLE_SOURCE, World, _instructor_and_submission, needs_c_compiler
 from test_console import world as world  # フィクスチャを借りる
 
+from aijudge_core import Role
 from aijudge_core.ids import SubmissionId, TaskId, UserId
 from aijudge_reviewconsole.overview import unit_key
 from aijudge_reviewconsole.submissions import Filters, distribution_for, submission_counts_for
@@ -124,3 +125,22 @@ def test_the_page_switches_the_unit_of_the_bars(world: World) -> None:
 
     single = world.client.get(url, params={"task": str(task.id)}).text
     assert 'class="hbars"' not in single
+
+
+@needs_c_compiler
+def test_the_charts_agree_with_the_list_when_the_best_score_is_tied(world: World) -> None:
+    """同じ点の答案を 2 回出しても、「最高得点だけ」では一覧も図も 1 件。"""
+    learner = world.register("s2400001", role=Role.LEARNER)
+    world.register("instructor", role=Role.INSTRUCTOR)
+    world.submit(learner)
+    # 中身が同じ提出は 1 件にまとめられるので、注釈だけ変える。
+    world.submit(learner, EXAMPLE_SOURCE.read_bytes() + b"\n/* v2 */\n")
+    world.login("instructor")
+    world.worker.run_until_empty()
+
+    url = f"/courses/{COURSE}/submissions"
+    every = world.client.get(url).text
+    assert "該当 2 件／" in every and "採点済み 2 件／該当 2 件" in every
+    best = world.client.get(url, params={"adopted": 1}).text
+    assert "該当 1 件／" in best and "採点済み 1 件／該当 1 件" in best
+    assert "<b>1</b> / 1</span>" in best

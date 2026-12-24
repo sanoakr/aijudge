@@ -313,6 +313,24 @@ def distribution_of(rows: list[Row]) -> Distribution:
     return result
 
 
+@dataclass(frozen=True)
+class AdoptionRule:
+    """採用提出を決めるのに要る、行の外にある事実（`adopted_ids` の引数）。"""
+
+    #: 版 → 配点。採用は割合ではなく点数で比べる。
+    max_scores: Mapping[TaskVersionId, float] = field(default_factory=dict)
+    #: 最終の提出を採る課題（ADR 0036）。
+    final_only: Collection[str] = ()
+
+
+def load_adoption(uow: object, course: Course, rows: tuple[ScoredRow, ...]) -> AdoptionRule:
+    """一覧と図に同じ規則を渡すための読み出し。**画面ごとに 1 回だけ引く。**"""
+    return AdoptionRule(
+        max_scores=version_max_scores(uow, rows),
+        final_only=final_only_tasks(uow, course.id),
+    )
+
+
 def load_scored(uow: object, course: Course, filters: Filters) -> tuple[ScoredRow, ...]:
     """図のための細い読み出し（#253）。**一覧とは別の経路。**
 
@@ -328,7 +346,11 @@ def load_scored(uow: object, course: Course, filters: Filters) -> tuple[ScoredRo
 
 
 def distribution_for(
-    rows: tuple[ScoredRow, ...], filters: Filters, *, count_trials: bool = False
+    rows: tuple[ScoredRow, ...],
+    filters: Filters,
+    *,
+    adoption: AdoptionRule | None = None,
+    count_trials: bool = False,
 ) -> Distribution:
     """得点の分布を、一覧とは別の読み出しから作る（#253）。
 
@@ -350,11 +372,12 @@ def distribution_for(
     **ここは画面のためだけの判断である。** 測定（`packages/observation`）にも
     成績にも影響しない ── あちらは `is_trial` をそのまま見る。
 
-    **採用は同点で後の提出を採る**（#256）が、図には効かない ── 同点なら
-    どちらを数えても棒の高さは同じである。ここで要るのは「学習者・課題ごとの
-    最高点」だけで、その値に曖昧さは無い。
+    **採用は `adopted_ids` で決める**（2026-12-24）。以前は「最高点と同じ点の
+    行」を図の側で選んでいたので、同じ最高点を 2 回出した人が 2 件に数えられ、
+    最終の提出を採る課題（ADR 0036）や版で配点が違う課題では、成績に採用されない
+    提出を描いていた。
     """
-    counted, trials = _counted(rows, filters, count_trials=count_trials)
+    counted, trials = _counted(rows, filters, adoption=adoption, count_trials=count_trials)
 
     result = Distribution(total=len(counted), trials=trials)
     for row in counted:
@@ -368,7 +391,11 @@ def distribution_for(
 
 
 def _counted(
-    rows: tuple[ScoredRow, ...], filters: Filters, *, count_trials: bool
+    rows: tuple[ScoredRow, ...],
+    filters: Filters,
+    *,
+    adoption: AdoptionRule | None,
+    count_trials: bool,
 ) -> tuple[list[ScoredRow], int]:
     """図が数える行と、試行として落とした件数。**図はすべてこれを通す。**
 
@@ -378,21 +405,12 @@ def _counted(
     counted = list(rows) if count_trials else [row for row in rows if not row.is_trial]
     trials = len(rows) - len(counted)
 
-    best: dict[tuple[str, str], float] = {}
-    for row in counted:
-        if row.final_ratio is None:
-            continue
-        key = (str(row.learner_id), str(row.task_id))
-        current = best.get(key)
-        if current is None or row.final_ratio > current:
-            best[key] = row.final_ratio
-
-    def is_adopted(row: ScoredRow) -> bool:
-        if row.final_ratio is None:
-            return False
-        return best.get((str(row.learner_id), str(row.task_id))) == row.final_ratio
-
-    counted = [row for row in counted if filters.matches_scored(row, adopted=is_adopted(row))]
+    # 試行を除いてから決める（成績の表 `grades.build_gradebook` と同じ順）。
+    rule = adoption or AdoptionRule()
+    adopted = adopted_ids(tuple(counted), rule.max_scores, final_only=rule.final_only)
+    counted = [
+        row for row in counted if filters.matches_scored(row, adopted=row.submission_id in adopted)
+    ]
     return counted, trials
 
 
@@ -438,6 +456,7 @@ def submission_counts_for(
     filters: Filters,
     units: tuple[UnitGroup, ...],
     *,
+    adoption: AdoptionRule | None = None,
     count_trials: bool = False,
 ) -> SubmissionCounts:
     """問題セットごと・問題ごとの提出数。数える行は得点の分布と同じ（`_counted`）。
@@ -455,7 +474,7 @@ def submission_counts_for(
     """
     if filters.task:
         return SubmissionCounts(by_task=True)
-    counted, _trials = _counted(rows, filters, count_trials=count_trials)
+    counted, _trials = _counted(rows, filters, adoption=adoption, count_trials=count_trials)
     per_task = Counter(str(row.task_id) for row in counted)
     who: dict[str, set[str]] = {}
     for row in counted:
@@ -631,6 +650,7 @@ def timeline_for(
     rows: tuple[ScoredRow, ...],
     filters: Filters,
     *,
+    adoption: AdoptionRule | None = None,
     count_trials: bool = False,
     opens_at: datetime | None = None,
     due_at: datetime | None = None,
@@ -640,7 +660,7 @@ def timeline_for(
     `due_at` があれば公開（`opens_at`、無ければ最初の提出）から締切までを描く。
     公開より前の提出は最初の棒に入れる（落とすと件数が合わなくなる）。
     """
-    counted, trials = _counted(rows, filters, count_trials=count_trials)
+    counted, trials = _counted(rows, filters, adoption=adoption, count_trials=count_trials)
     zone = webui.display_zone()
     moments = sorted(
         local for row in counted if (local := webui.to_local(row.submitted_at)) is not None
@@ -697,6 +717,7 @@ def load_rows(
     filters: Filters | None = None,
     *,
     scored: tuple[ScoredRow, ...] | None = None,
+    adoption: AdoptionRule | None = None,
     page: int = 1,
 ) -> Listing:
     """このコースの提出を、採点と人間側の記録まで揃えて読む。
@@ -721,11 +742,8 @@ def load_rows(
     filters = filters or Filters()
     if scored is None:
         scored = load_scored(uow, course, filters)
-    adopted = adopted_ids(
-        scored,
-        version_max_scores(uow, scored),
-        final_only=final_only_tasks(uow, course.id),
-    )
+    adoption = adoption or load_adoption(uow, course, scored)
+    adopted = adopted_ids(scored, adoption.max_scores, final_only=adoption.final_only)
     task_ids = _task_ids(uow, course, filters)
     learner_ids = _learner_ids(uow, course, filters)
 
@@ -1094,6 +1112,7 @@ def summarize(rows: list[Row]) -> dict[str, object]:
 __all__ = [
     "BUCKETS",
     "STATE_LABELS",
+    "AdoptionRule",
     "CountBar",
     "Distribution",
     "Filters",
@@ -1106,6 +1125,7 @@ __all__ = [
     "distribution_for",
     "distribution_of",
     "final_only_tasks",
+    "load_adoption",
     "load_rows",
     "load_scored",
     "newest_first",
