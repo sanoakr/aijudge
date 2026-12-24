@@ -146,6 +146,45 @@
   {% endif %}
 </div>
 
+{# **どこに提出が集まっているか**（2026-12-24）。数える行は上の分布と同じ。
+   問題セットで絞っていなければ問題セットごと、絞っていればその中の問題ごと
+   （`submissions.submission_counts_for`）。問題の題は長いので横棒にする。
+   棒の長さを `--h` で渡す理由は、下の時刻の図と同じ。
+
+   外側の枠は棒が無くても出す ── 自動更新は `data-live` の要素どうしを
+   差し替えるので、最初の 1 件が届いたときに差し替え先が要る。 #}
+<div data-live="sub-counts">
+{% if submission_counts.total %}
+<h2>{{ '問題ごとの提出数' if submission_counts.by_task else '問題セットごとの提出数' }}</h2>
+<div class="card">
+  {# 1 段目は学習者 × 問題で 1 件。問題の棒ではそのまま学生の数だが、問題セットの
+     棒では 1 人が問題の数だけ入るので「学生数」と書かない（実人数は title）。 #}
+  {% set first_label = '提出した学生' if submission_counts.by_task else '提出した学生 × 問題' %}
+  <p class="desc hbars-key" style="margin:0 0 10px">
+    <span><i class="key"></i>{{ first_label }}</span>
+    <span><i class="key again"></i>出し直し</span>
+    <span>棒の全長 = 延べ提出数</span>
+  </p>
+  <div class="hbars">
+    {% for bar in submission_counts.bars %}
+    <div class="row" title="{{ bar.label }}: 学生 {{ bar.learners }} 名・{% if not submission_counts.by_task %}学生 × 問題 {{ bar.first }}・{% endif %}延べ {{ bar.count }} 件">
+      <span class="x">{{ bar.label }}</span>
+      <span class="track">
+        {%- if bar.first %}<span class="fill" style="--h:{{ (bar.first / submission_counts.peak) | round(3) }}"></span>{% endif %}
+        {%- if bar.repeats %}<span class="fill again" style="--h:{{ (bar.repeats / submission_counts.peak) | round(3) }}"></span>{% endif -%}
+      </span>
+      <span class="n"><b>{{ bar.first }}</b> / {{ bar.count }}</span>
+    </div>
+    {% endfor %}
+  </div>
+  <p class="desc" style="margin:10px 0 0">
+    右の数字は {{ first_label }} / 延べ提出数・該当 {{ submission_counts.total }} 件（採点待ちを含む）
+    {% if not submission_counts.by_task %}<br>「学生 × 問題」は、同じ学生の同じ問題への提出を 1 件と数えた合計です。問題セットで絞ると問題ごとの学生数になります。{% endif %}
+  </p>
+</div>
+{% endif %}
+</div>
+
 <h2>提出の時刻</h2>
 {# **いつ提出されたか**（2026-10-22）。数える行は上の分布と同じで、採点待ちも
    数える（点ではなく、来た時刻の図）。問題セットか問題で絞ると、公開から締切までを

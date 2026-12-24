@@ -306,6 +306,23 @@ h2[id]{scroll-margin-top:16px}
 /* 公開から締切までの 1 時間ごとの図は 1 週間で 168 本になる。隙間を無くして棒を残す。 */
 .hist.timeline.hourly{gap:0}
 .hist.hours .fill{background:var(--ai)}
+/* 問題セットごと・問題ごとの提出数（2026-12-24）。**横棒にする** ── 問題の題は長く、
+   縦棒の下では 1 字ずつ折り返すか隣に重なる。題の列は揃え、あふれは省く（全文は title）。 */
+.hbars{display:grid;grid-template-columns:fit-content(40%) minmax(0,1fr) max-content;
+  gap:5px 10px;align-items:center;font-size:.8rem}
+.hbars .row{display:contents}
+.hbars .x{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink-2)}
+.hbars .track{display:flex}
+.hbars .fill{height:.85rem;width:calc(var(--h, 0) * 100%);background:var(--verd)}
+.hbars .fill:last-child{border-radius:0 2px 2px 0}
+/* 積み上げの 2 段目（出し直し）。同じ色の薄い側にして、境に地の色の隙間を入れる。 */
+.hbars .fill.again,.hbars-key .key.again{background:color-mix(in srgb,var(--verd) 40%,var(--surface))}
+.hbars .fill + .fill.again{box-shadow:inset 2px 0 0 var(--surface)}
+.hbars-key{display:flex;flex-wrap:wrap;gap:4px 16px}
+.hbars-key .key{display:inline-block;width:.75em;height:.75em;margin-right:5px;
+  border-radius:2px;background:var(--verd)}
+.hbars .n{text-align:right;color:var(--muted);font-variant-numeric:tabular-nums}
+.hbars .n b{color:var(--ink)}
 /* 1 行に並ぶ入力は**高さを揃える**。select と input で既定の余白が違い、
    並べると段差になる。 */
 .row-form input:not([type=checkbox]):not([type=radio]),.row-form select{

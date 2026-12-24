@@ -151,8 +151,10 @@ from .submissions import (
     Filters,
     attempt_numbers,
     distribution_for,
+    load_adoption,
     load_rows,
     load_scored,
+    submission_counts_for,
     timeline_for,
 )
 from .urls import RedirectResponse, prefixed, root_prefix
@@ -1176,7 +1178,8 @@ def create_app(console: Console, *, min_sample_size: int = 30) -> FastAPI:
             # **図の読み出しを一覧にも渡す。** 採用提出はコース全体で決まる
             # ので、頁の中だけ見て決めると「この頁でいちばん高い提出」に
             # なる（#255・#256）。同じものを二度読まない。
-            listing = load_rows(uow, course, filters, scored=scored, page=page)
+            adoption = load_adoption(uow, course, scored)
+            listing = load_rows(uow, course, filters, scored=scored, adoption=adoption, page=page)
         # SQL で頁を切れたときは既に絞れている（`load_rows`）。切れなかった
         # ときも `load_rows` の中で絞って頁にしてある。
         shown = listing.rows
@@ -1242,6 +1245,15 @@ def create_app(console: Console, *, min_sample_size: int = 30) -> FastAPI:
                 "chart": distribution_for(
                     scored,
                     filters,
+                    adoption=adoption,
+                    count_trials=_is_demo_course(course.id) and not filters.role,
+                ),
+                # 問題セットごと（絞っていれば問題ごと）の提出数（2026-12-24）。
+                "submission_counts": submission_counts_for(
+                    scored,
+                    filters,
+                    units,
+                    adoption=adoption,
                     count_trials=_is_demo_course(course.id) and not filters.role,
                 ),
                 # **いつ提出されたか**（2026-10-22）。数える行は得点の分布と同じ
@@ -1250,6 +1262,7 @@ def create_app(console: Console, *, min_sample_size: int = 30) -> FastAPI:
                 "timeline": timeline_for(
                     scored,
                     filters,
+                    adoption=adoption,
                     count_trials=_is_demo_course(course.id) and not filters.role,
                     **_filtered_window(choices, filters),
                 ),
